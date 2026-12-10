@@ -396,6 +396,10 @@ body.gf-moving, body.gf-moving * { cursor: grabbing !important; user-select: non
 .ed-exp-cols input { accent-color: var(--accent); }
 .ed-callout { display: flex; gap: 10px; padding: 10px 12px; border-radius: 8px; background: var(--warn-wash); color: var(--ink-1); font-size: 13px; margin: 10px 0; }
 .ed-callout svg { color: var(--warn); flex: none; margin-top: 1px; }
+/* El aviso de que los datos no entran en un informe: va en el panel de datos,
+   que es angosto, y en el dialogo de exportar. */
+.ed-callout-inf { line-height: 1.45; align-items: flex-start; }
+.ed-callout-inf svg { width: 15px; height: 15px; margin-top: 2px; }
 .ed-sheets { display: flex; flex-direction: column; gap: 6px; }
 .ed-sheets button { text-align: left; justify-content: space-between; height: 40px; }
 .ed-sheets span { color: var(--ink-3); font-weight: 400; font-size: 12.5px; }
@@ -685,7 +689,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 (function () {
 'use strict';
 const GF = window.GF = window.GF || {};
-GF.version = '1.09';
+GF.version = '1.10';
 GF.mode = 'view';
 GF.cfg = { title: 'Informe', subtitle: '', widgets: [], filters: [] };
 GF.data = null;
@@ -1189,6 +1193,47 @@ GF.checkProject = function (o) {
   }
   return null;
 };
+/* El informe exportado aguanta bastante menos que el editor: el editor trabaja
+   con los datos en memoria y el informe tiene que caber en un solo archivo que
+   alguien va a abrir de una sola vez. Conviene decirlo al cargar los datos y no
+   al exportar, porque si se avisa tarde el que se entera es quien recibe el
+   informe y no lo puede abrir. Usa los mismos numeros que GF.checkProject para
+   que los dos limites no se separen nunca.
+   Devuelve null si entra, o el texto del aviso si no.
+   Sin argumento mira el modelo entero con todas sus columnas, que es el caso de
+   la carga. El dialogo de exportar le pasa lo que quedo tildado, porque destildar
+   columnas achica el informe de verdad. */
+GF.avisoInforme = function (o) {
+  const L = GF.LIM;
+  let celdas, filas, cols;
+  if (o) {
+    celdas = o.celdas; filas = o.filas; cols = o.columnas;
+  } else {
+    const ts = GF.tables();
+    if (!ts.length) return null;
+    celdas = 0; filas = 0;
+    for (const t of ts) {
+      const n = (t.rows || []).length;
+      celdas += n * t.columns.length;
+      if (n > filas) filas = n;
+    }
+    const m = GF.mainTable();
+    cols = m ? m.columns.length : 1;
+  }
+  const n0 = v => nf(0).format(v);
+  const final = ' Si lo export\u00e1s as\u00ed, quien lo reciba no va a poder abrirlo.';
+  if (filas > L.filas) {
+    return 'La tabla m\u00e1s grande tiene ' + n0(filas) + ' filas. Pod\u00e9s trabajarlas ac\u00e1, pero el '
+      + 'informe para compartir admite hasta ' + n0(L.filas) + ' filas por tabla.' + final;
+  }
+  if (celdas > L.celdas) {
+    const caben = Math.floor(L.celdas / Math.max(1, cols || 1));
+    return 'Son ' + n0(celdas) + ' celdas entre filas y columnas. Pod\u00e9s trabajarlas ac\u00e1, pero el '
+      + 'informe para compartir admite hasta ' + n0(L.celdas) + ': con ' + n0(cols || 1)
+      + ' columnas, unas ' + n0(caben) + ' filas.' + final;
+  }
+  return null;
+};
 GF.corta = function (s, n) { s = String(s == null ? '' : s); n = n || 40; return s.length > n ? s.slice(0, n) + '\u2026' : s; };
 /* Deja la configuraci\u00f3n en algo que el motor pueda dibujar: saca lo que no reconoce y recorta
    los textos largos. Devuelve cu\u00e1ntas cosas descart\u00f3 para poder avisar. */
@@ -1264,7 +1309,11 @@ function parseCSV(text) {
   if (f !== '' || row.length) { row.push(f); rows.push(row); }
   const clean = rows.filter(r => r.some(x => x.trim() !== ''));
   const headers = (clean.shift() || []).map(h => h.trim());
-  const width = Math.max(headers.length, ...clean.map(r => r.length));
+  // El ancho se busca con un bucle y no con Math.max(...filas): el operador de
+  // propagacion pasa una fila por argumento y desborda la pila cerca de las
+  // 124.500, asi que un CSV mas grande que eso no se podia ni leer.
+  let width = headers.length;
+  for (let i = 0; i < clean.length; i++) if (clean[i].length > width) width = clean[i].length;
   const raw = clean.map(r => { const o = []; for (let i = 0; i < width; i++) o.push(r[i] == null || r[i].trim() === '' ? null : r[i]); return o; });
   return cleanHeaders(headers, raw, width);
 }
@@ -3773,6 +3822,10 @@ function renderData() {
   q.appendChild(el('div', null, inv ? '<span class="ed-badge warn">' + nf(0).format(inv) + '</span> valores inv\u00e1lidos en ' + invCols + (invCols === 1 ? ' columna' : ' columnas') : '<span class="ed-badge ok">0</span> valores inv\u00e1lidos'));
   q.appendChild(el('div', null, dups ? '<span class="ed-badge warn">' + nf(0).format(dups) + '</span> filas duplicadas' : '<span class="ed-badge ok">0</span> filas duplicadas'));
   sec.appendChild(q);
+  // Si los datos no van a entrar en un informe, se dice ahora y no al exportar:
+  // avisar tarde significa que se entera quien recibe el informe, no quien lo arma.
+  const avisoInf = GF.avisoInforme();
+  if (avisoInf) sec.appendChild(el('div', 'ed-callout ed-callout-inf', I.warn + '<div>' + esc(avisoInf) + '</div>'));
   const bu = el('button', 'gf-btn ed-upd', GF.ICON_REFRESH + '<span>Actualizar datos</span>');
   const known = S.src && S.src.handle && S.src.name === T.name && T.id === GF.model.mainId;
   bu.title = known ? 'Vuelve a leer \u00ab' + S.src.handle.name + '\u00bb y actualiza el tablero' : 'Eleg\u00ed el archivo con los datos nuevos (mismas columnas). Galgo lo recuerda para la pr\u00f3xima vez.';
@@ -4595,7 +4648,11 @@ function applyData(name, headers, raw, opts) {
   }
   histReset();
   const cells = raw.length * headers.length;
-  if (cells > 3000000) GF.toast('Archivo grande: puede andar lento y el informe exportado va a pesar bastante', 'warn');
+  // Arriba del limite del informe ya queda el aviso fijo en el panel, que dice algo
+  // mas preciso: no es que el informe \u00abva a pesar bastante\u00bb, es que no se va a poder
+  // abrir. Los dos juntos se contradicen, asi que este queda para el medio: archivo
+  // pesado pero todavia compartible.
+  if (cells > 3000000 && !GF.avisoInforme()) GF.toast('Archivo grande: puede andar lento y el informe exportado va a pesar bastante', 'warn');
 }
 
 /* ---------------- proyecto ---------------- */
@@ -5559,6 +5616,9 @@ function exportDialog() {
   box.appendChild(el('p', 'ed-hint ed-exp-updh', 'Agrega al informe el bot\u00f3n \u00abActualizar datos\u00bb: quien lo recibe puede cargar un Excel o CSV nuevo con las mismas columnas, sin usar Galgo. Suma alrededor de 1,2 MB al archivo.'));
   const note = el('p', 'ed-note');
   box.appendChild(note);
+  const avisoEl = el('div', 'ed-callout ed-callout-inf');
+  avisoEl.style.display = 'none';
+  box.appendChild(avisoEl);
   function upd() {
     const keep = new Set(checks.filter(c => c.checked).map(c => c.value));
     const pagesKB = Math.round(GF.pages().reduce((a, p) => a + (p.html || '').length, 0) / 1024);
@@ -5570,6 +5630,13 @@ function exportDialog() {
     });
     const est = 230 + Math.round(cells * 9 / 1024) + pagesKB + (upC.checked ? 1250 : 0);
     note.innerHTML = nf(0).format(rows) + ' filas \u00d7 ' + ncols + ' columnas' + (multi ? ' en la tabla principal' : '') + ' \u00b7 tama\u00f1o estimado ' + (est > 1024 ? nf(1).format(est / 1024) + ' MB' : est + ' KB') + (detailAll ? '<br>La tabla de detalle va a mostrar todas las columnas que incluyas.' : '');
+    // Con las columnas tildadas, no con todas: destildar achica el informe de verdad,
+    // asi que el aviso tiene que poder apagarse mientras la persona destilda.
+    let filasMax = 0;
+    GF.tables().forEach(t => { if (t.rows.length > filasMax) filasMax = t.rows.length; });
+    const av = GF.avisoInforme({ celdas: cells, filas: filasMax, columnas: ncols });
+    avisoEl.innerHTML = av ? I.warn + '<div>' + esc(av) + '</div>' : '';
+    avisoEl.style.display = av ? '' : 'none';
   }
   upd();
   GF.modal('Exportar informe HTML', box, [
@@ -5588,13 +5655,29 @@ function buildAndDownload(keep) {
   const names = new Set();
   GF.tables().forEach(t => t.columns.forEach(c => { if (keep.has(GF.cidOf(t.id, c.name))) names.add(c.name); }));
   const prevMeta = GF.meta, prevCfg = GF.cfg;
-  GF.meta = { generated: Date.now(), source: S.sourceName || D.name || '', rows: D.rows.length, updatable: !!GF.cfg.updatable };
-  GF.cfg = JSON.parse(JSON.stringify(GF.cfg));
-  GF.cfg.widgets.forEach(W => { if (W.cols && W.cols.length) W.cols = W.cols.filter(c => names.has(c)); });
-  const json = GF.reportJSON(keep);
-  GF.cfg = prevCfg;
-  const html = GF.reportHTML(json, GF.cfg.title, { xlsx: !!GF.cfg.updatable });
-  GF.meta = prevMeta;
+  let html;
+  try {
+    GF.meta = { generated: Date.now(), source: S.sourceName || D.name || '', rows: D.rows.length, updatable: !!GF.cfg.updatable };
+    GF.cfg = JSON.parse(JSON.stringify(GF.cfg));
+    GF.cfg.widgets.forEach(W => { if (W.cols && W.cols.length) W.cols = W.cols.filter(c => names.has(c)); });
+    const json = GF.reportJSON(keep);
+    GF.cfg = prevCfg;
+    html = GF.reportHTML(json, GF.cfg.title, { xlsx: !!GF.cfg.updatable });
+  } catch (e) {
+    // Con demasiados datos el informe no entra en un solo texto y el navegador
+    // corta (\u00abInvalid string length\u00bb). Hasta ahora no se mostraba nada: se tocaba
+    // \u00abDescargar HTML\u00bb y no pasaba absolutamente nada, sin ninguna explicacion.
+    const msg = String((e && e.message) || e);
+    const grande = /Invalid string length|Maximum call stack|out of memory|allocation failed/i.test(msg);
+    GF.toast(grande
+      ? 'No se pudo generar el informe: son demasiados datos para un solo archivo. Destild\u00e1 las columnas que no necesites, o trabaj\u00e1 con menos filas.'
+      : 'No se pudo generar el informe: ' + GF.corta(msg, 120), 'warn');
+    return;
+  } finally {
+    // Pase lo que pase, el editor queda como estaba. Antes, si fallaba, GF.meta
+    // se quedaba con los datos del informe a medio armar.
+    GF.cfg = prevCfg; GF.meta = prevMeta;
+  }
   saveFile(GF.slug(GF.cfg.title) + '.html', new Blob([html], { type: 'text/html;charset=utf-8' }), 'informe').then(name => {
     if (name === null) return;
     GF.toast(name ? 'Informe guardado como \u00ab' + name + '\u00bb. Se abre con doble clic en cualquier navegador.' : 'Informe guardado en la carpeta Descargas.');

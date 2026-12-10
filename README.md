@@ -50,11 +50,13 @@ Qué protege Galgo, qué no protege y cómo reportar un problema de seguridad: [
 ## Límites
 
 - Pensado para volúmenes de una hoja de Excel. Con más datos, la velocidad depende de la computadora. No es una herramienta de big data.
+- El informe exportado admite hasta 5.000.000 de celdas, contando filas por columnas: con 10 columnas son unas 500.000 filas. El editor aguanta bastante más, así que Galgo avisa al cargar los datos cuando no van a entrar en un informe.
 - Probado en Chrome y Edge, que son los recomendados. El guardado en una carpeta elegida y el autoguardado requieren esos navegadores; en otros, los archivos se descargan.
 - En el celular, el informe tiene que abrirse en el navegador. Algunas vistas previas de WhatsApp o del correo no ejecutan el archivo y lo muestran en blanco: en ese caso, usar «Abrir con» → Chrome o Safari.
 
 ## Versiones
 
+- **1.10:** lee archivos CSV grandes, que hasta ahora fallaban arriba de unas 124.500 filas con un error sin explicación; avisa al cargar los datos si no van a entrar en un informe para compartir, así se entera quien lo arma y no quien lo recibe; y avisa si la exportación no se puede completar, en lugar de no hacer nada.
 - **1.09:** filtro propio en los indicadores: una tarjeta puede contar solo un subconjunto (por ejemplo, solo los casos cerrados) sin afectar al resto del tablero ni tocar los datos de origen.
 - **1.08:** actualiza la librería que lee Excel (SheetJS 0.20.3, corrige [CVE-2023-30533](https://nvd.nist.gov/vuln/detail/cve-2023-30533)); verifica los proyectos e informes antes de abrirlos y avisa con claridad si están dañados; registra la procedencia de las librerías; arranca siempre en modo claro y recuerda el tema que elijas. Ver [SEGURIDAD.md](SEGURIDAD.md).
 - **1.07:** arregla el botón «Usar estos datos» al cargar datos a mano, que no respondía desde la 1.05.
