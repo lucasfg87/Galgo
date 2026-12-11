@@ -707,7 +707,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 (function () {
 'use strict';
 const GF = window.GF = window.GF || {};
-GF.version = '1.11';
+GF.version = '1.12';
 GF.mode = 'view';
 GF.cfg = { title: 'Informe', subtitle: '', widgets: [], filters: [] };
 GF.data = null;
@@ -938,6 +938,16 @@ function inferType(name, vals0) {
   return 'text';
 }
 GF.inferType = inferType;
+
+/* El perfil puede venir dentro del archivo, asi que antes de confiar en el se
+   revisa que tenga la forma esperada. Si no la tiene se recalcula: cuesta unos
+   segundos, pero nunca se dibuja con numeros inventados. */
+function perfilUsable(p, n) {
+  return Array.isArray(p) && p.length === n && p.every(x => x && typeof x === 'object'
+    && Number.isFinite(x.nulls) && Number.isFinite(x.inv) && Number.isFinite(x.distinct)
+    && (x.min === null || Number.isFinite(x.min)) && (x.max === null || Number.isFinite(x.max))
+    && typeof x.monthly === 'boolean');
+}
 
 function computeProfile(D) {
   D.profile = D.columns.map((c, ci) => {
@@ -1298,11 +1308,15 @@ GF.setModel = function (tables, mainId) {
   const ts = tables.map(d => {
     const t = { id: d.id || 't' + (tidSeq + 1), name: d.name, columns: d.columns.map(c => ({ name: c.name, type: c.type })), raw: d.raw || null, rows: d.rows || [], profile: [] };
     const n = Number(String(t.id).replace(/\D/g, '')); if (n > tidSeq) tidSeq = n;
-    if (t.raw) retypeTable(t); else computeProfile(t);
+    if (t.raw) retypeTable(t);
+    else if (perfilUsable(d.profile, t.columns.length)) t.profile = d.profile;
+    else computeProfile(t);
     if (d.rel) t.rel = { key: d.rel.key, refKey: d.rel.refKey, cols: d.rel.cols ? d.rel.cols.slice() : null };
     return t;
   });
   GF.model = { tables: ts, mainId: mainId || (ts[0] && ts[0].id) };
+  // computeProfile los limpiaba al pasar; ahora puede no pasar por ahi
+  GF.rt.rankCache = {}; GF.rt.distinctCache = {};
   GF.buildViews();
 };
 
@@ -1414,7 +1428,7 @@ function* cuadrosDe(json) {
   const ts = json.tables || [];
   // el primer cuadro lleva cuantas filas vienen, para poder mostrar el avance
   yield { v: json.v, cfg: json.cfg, mainId: json.mainId, meta: json.meta,
-    tables: ts.map(t => ({ id: t.id, name: t.name, columns: t.columns, rel: t.rel || null, filas: (t.rows || []).length })) };
+    tables: ts.map(t => ({ id: t.id, name: t.name, columns: t.columns, rel: t.rel || null, profile: t.profile || null, filas: (t.rows || []).length })) };
   for (let i = 0; i < ts.length; i++) {
     const filas = ts[i].rows || [];
     for (let a = 0; a < filas.length; a += FILAS_POR_CUADRO) yield [i, filas.slice(a, a + FILAS_POR_CUADRO)];
@@ -1726,7 +1740,11 @@ GF.reportJSON = function (keep) {
     if (t.rel) must.add(t.rel.refKey);
     if (t.id === M.mainId) GF.refTables().forEach(r => { if (r.rel) must.add(r.rel.key); });
     const idx = t.columns.map((c, i) => i).filter(i => !keep || keep.has(GF.cidOf(t.id, t.columns[i].name)) || must.has(t.columns[i].name));
-    const o = { id: t.id, name: t.name, columns: idx.map(i => ({ name: t.columns[i].name, type: t.columns[i].type })), rows: t.rows.map(r => idx.map(i => r[i])) };
+    // El perfil de cada columna viaja hecho: son seis numeros por columna y le
+    // ahorra al informe recalcularlo al abrir, que con un millon de filas son
+    // mas de tres segundos. Ademas el del editor es mejor, porque conto las
+    // celdas invalidas mirando el archivo original, que el informe no lleva.
+    const o = { id: t.id, name: t.name, columns: idx.map(i => ({ name: t.columns[i].name, type: t.columns[i].type })), rows: t.rows.map(r => idx.map(i => r[i])), profile: idx.map(i => t.profile[i] || null) };
     if (t.rel) o.rel = { key: t.rel.key, refKey: t.rel.refKey, cols: t.rel.cols ? t.rel.cols.filter(n => idx.some(i => t.columns[i].name === n)) : null };
     return o;
   });
