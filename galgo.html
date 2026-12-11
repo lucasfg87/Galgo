@@ -260,6 +260,24 @@ a.gf-made:hover { background: var(--accent-wash); color: var(--ink-1); }
 a.gf-made:hover .gf-word { text-decoration: underline; text-underline-offset: 3px; }
 @media print { .gf-updbtn, .gf-upd { display: none !important; } }
 
+/* La espera al abrir un informe grande. Va de este lado del marcador a
+   proposito: el informe exportado se lleva solo el CSS anterior al editor. */
+.gf-cargando {
+  position: fixed; inset: 0; z-index: 3000; display: grid; place-items: center;
+  background: var(--page);
+}
+.gf-cargando-caja { width: min(360px, 82vw); text-align: center; }
+.gf-cargando-tit { font-size: 15px; font-weight: 600; color: var(--ink-1); margin-bottom: 14px; }
+.gf-cargando-barra { height: 6px; border-radius: 3px; background: var(--grid); overflow: hidden; }
+.gf-cargando-barra i {
+  display: block; height: 100%; width: 0; border-radius: 3px;
+  background: var(--brand-lg); transition: width .2s linear;
+}
+.gf-cargando-txt {
+  margin-top: 10px; font-size: 13px; color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---------- editor ---------- */
 .ed { display: grid; grid-template-rows: 52px 1fr; height: 100vh; }
 .ed-top { display: flex; align-items: center; gap: 10px; padding: 0 14px; background: var(--surface); border-bottom: 1px solid var(--line); min-width: 0; }
@@ -689,7 +707,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 (function () {
 'use strict';
 const GF = window.GF = window.GF || {};
-GF.version = '1.10';
+GF.version = '1.11';
 GF.mode = 'view';
 GF.cfg = { title: 'Informe', subtitle: '', widgets: [], filters: [] };
 GF.data = null;
@@ -1157,7 +1175,11 @@ const CLAVES_PELIGROSAS = ['__proto__', 'constructor', 'prototype'];
 GF.safeParse = function (text) {
   return JSON.parse(text, function (k, v) { return CLAVES_PELIGROSAS.indexOf(k) >= 0 ? undefined : v; });
 };
-GF.LIM = { tablas: 25, columnas: 1000, filas: 2000000, celdas: 5000000, objetos: 500, filtros: 100, paginas: 100, medidas: 200, texto: 200000, formula: 2000, nombre: 500 };
+/* Los limites del informe exportado. Medidos, no elegidos a ojo: con 1.500.000
+   filas por 10 columnas, abrir el informe lleva unos 25 segundos en una maquina
+   floja y unos 8 en una normal. De 2.000.000 para arriba se va al minuto, que es
+   demasiado para alguien que solo queria ver un numero. */
+GF.LIM = { tablas: 25, columnas: 1000, filas: 1500000, celdas: 15000000, objetos: 500, filtros: 100, paginas: 100, medidas: 200, texto: 200000, formula: 2000, nombre: 500 };
 const esArr = x => Array.isArray(x);
 /* Devuelve null si el archivo sirve, o un texto para mostrarle a la persona. */
 GF.checkProject = function (o) {
@@ -1368,17 +1390,220 @@ GF.io.sheetOf = function (name) { const p = String(name || '').split(' \u00b7 ')
 
 /* ---------------- armado del informe HTML ----------------
    Toma estilos, bibliotecas y motor del documento actual (el editor o un informe ya exportado). */
-GF.reportHTML = function (json, title, opts) {
+/* ---------------- los datos del informe, comprimidos ----------------
+   El informe llevaba las filas como texto JSON adentro del HTML. Con muchos
+   datos eso se vuelve enorme (medido: medio giga con 5 millones de filas) y
+   ademas el navegador no puede armar un texto tan largo, asi que la exportacion
+   fallaba sin explicacion. Comprimido con el compresor que ya trae el navegador
+   pesa alrededor de la cuarta parte.
+
+   Los datos se escriben y se leen de a cuadros, nunca de una sola vez: un
+   cuadro es [4 bytes con su largo][JSON]. El primero lleva todo menos las
+   filas; los demas, [indice de tabla, un pedazo de filas]. Asi ningun texto
+   llega al tope del navegador, ni al escribir ni al leer.
+
+   Los informes chicos siguen viajando como texto plano: se pueden abrir con un
+   editor y leer los datos a ojo. Comprimir eso no ahorraria nada y perderia esa
+   transparencia. El lector entiende los dos formatos, que ademas es lo que hace
+   que los informes de versiones anteriores sigan abriendo. */
+const FMT_COMPRIMIDO = 'g1';
+const CELDAS_COMPRIMIR = 200000;       // de aca para arriba conviene comprimir
+const FILAS_POR_CUADRO = 200000;
+
+function* cuadrosDe(json) {
+  const ts = json.tables || [];
+  // el primer cuadro lleva cuantas filas vienen, para poder mostrar el avance
+  yield { v: json.v, cfg: json.cfg, mainId: json.mainId, meta: json.meta,
+    tables: ts.map(t => ({ id: t.id, name: t.name, columns: t.columns, rel: t.rel || null, filas: (t.rows || []).length })) };
+  for (let i = 0; i < ts.length; i++) {
+    const filas = ts[i].rows || [];
+    for (let a = 0; a < filas.length; a += FILAS_POR_CUADRO) yield [i, filas.slice(a, a + FILAS_POR_CUADRO)];
+  }
+}
+
+function unir(partes, total) {
+  const todo = new Uint8Array(total);
+  let off = 0;
+  for (const p of partes) { todo.set(p, off); off += p.length; }
+  return todo;
+}
+
+async function porLaCinta(cinta, escribir) {
+  const w = cinta.writable.getWriter(), rd = cinta.readable.getReader();
+  const partes = [];
+  let total = 0;
+  const bomba = (async () => {
+    for (;;) { const p = await rd.read(); if (p.done) break; partes.push(p.value); total += p.value.length; }
+  })();
+  await escribir(w);
+  await w.close();
+  await bomba;
+  return unir(partes, total);
+}
+
+async function comprimirJSON(json) {
+  const enc = new TextEncoder();
+  return porLaCinta(new CompressionStream('gzip'), async w => {
+    for (const cuadro of cuadrosDe(json)) {
+      const cuerpo = enc.encode(JSON.stringify(cuadro));
+      const cab = new Uint8Array(4);
+      new DataView(cab.buffer).setUint32(0, cuerpo.length, true);
+      await w.write(cab);
+      await w.write(cuerpo);
+    }
+  });
+}
+
+/* base64 por pedazos, con el pedazo multiplo de 3 (y de 4 al leer) para que las
+   partes se puedan pegar sin que la codificacion se desalinee. */
+function aBase64(bytes) {
+  const PASO = 774144, SUB = 0x8000;
+  let out = '';
+  for (let i = 0; i < bytes.length; i += PASO) {
+    const t = bytes.subarray(i, Math.min(i + PASO, bytes.length));
+    let s = '';
+    for (let j = 0; j < t.length; j += SUB) s += String.fromCharCode.apply(null, t.subarray(j, j + SUB));
+    out += btoa(s);
+  }
+  return out;
+}
+
+const respirar = () => new Promise(r => setTimeout(r, 0));
+/* Ceder el turno no garantiza que el navegador alcance a dibujar: si la tarea
+   siguiente es larga, puede saltearse el repintado y el cartel queda con el
+   texto viejo toda la espera. Esperar un cuadro primero si lo asegura. */
+const pintar = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+
+async function deBase64(txt) {
+  const PASO = 1032192, partes = [];
+  let total = 0;
+  for (let i = 0; i < txt.length; i += PASO) {
+    const bin = atob(txt.slice(i, i + PASO));
+    const u = new Uint8Array(bin.length);
+    for (let j = 0; j < bin.length; j++) u[j] = bin.charCodeAt(j);
+    partes.push(u); total += u.length;
+  }
+  return unir(partes, total);
+}
+
+/* Cada tanto se le devuelve el control al navegador para que pueda dibujar: sin
+   eso la pestana se queda congelada y en blanco, y Chrome llega a ofrecer
+   cerrarla porque no responde.
+   Cada tanto y no en cada cuadro: ceder el turno cuesta mas que leer un cuadro,
+   y haciendolo siempre la lectura tardaba el triple. Se cede por tiempo, asi
+   que el ritmo sale igual en una maquina rapida que en una lenta. */
+const CADA_MS = 120;
+
+/* Los cuadros se van leyendo a medida que salen del descompresor, y cada uno se
+   suelta apenas se uso. Tener a la vez el texto del documento, los bytes
+   comprimidos y los descomprimidos enteros son cientos de MB que el recolector
+   tiene que andar moviendo, y eso cuesta mas que todo el trabajo junto: asi
+   nunca hay mas de un cuadro en el aire. */
+function colaDeBytes() {
+  const trozos = [];
+  let hay = 0;
+  return {
+    get largo() { return hay; },
+    poner(u) { trozos.push(u); hay += u.length; },
+    tomar(n) {
+      const out = new Uint8Array(n);
+      let puesto = 0;
+      while (puesto < n) {
+        const c = trozos[0], falta = n - puesto;
+        if (c.length <= falta) { out.set(c, puesto); puesto += c.length; trozos.shift(); }
+        else { out.set(c.subarray(0, falta), puesto); trozos[0] = c.subarray(falta); puesto = n; }
+      }
+      hay -= n;
+      return out;
+    }
+  };
+}
+
+async function leerComprimido(txt, esperar) {
+  if (esperar) await esperar.paso('Leyendo el archivo');
+  let crudo = await deBase64(txt.trim());
+  if (esperar) await esperar.paso('Leyendo los datos');
+
+  const ds = new DecompressionStream('gzip');
+  const w = ds.writable.getWriter();
+  w.write(crudo).then(() => w.close(), () => {});
+  crudo = null;                                   // ya esta en la cinta
+  const rd = ds.readable.getReader();
+
+  const cola = colaDeBytes(), dec = new TextDecoder();
+  let j = null, leidas = 0, total = 0, ultimo = Date.now(), fin = false, largo = -1;
+  for (;;) {
+    // juntar lo justo para el proximo cuadro: primero su largo, despues su cuerpo
+    const falta = largo < 0 ? 4 : largo;
+    while (cola.largo < falta && !fin) {
+      const p = await rd.read();
+      if (p.done) { fin = true; break; }
+      cola.poner(p.value);
+    }
+    if (cola.largo < falta) break;
+    if (largo < 0) {
+      largo = new DataView(cola.tomar(4).buffer).getUint32(0, true);
+      continue;
+    }
+    const o = GF.safeParse(dec.decode(cola.tomar(largo)));
+    largo = -1;
+    if (!j) {
+      j = o;
+      (j.tables || []).forEach(t => { total += t.filas || 0; t.rows = []; delete t.filas; });
+    } else {
+      const t = (j.tables || [])[o[0]], filas = o[1] || [];
+      // de a una y no con el operador de propagacion, que desborda la pila
+      if (t) for (let k = 0; k < filas.length; k++) t.rows.push(filas[k]);
+      leidas += filas.length;
+      if (esperar && Date.now() - ultimo > CADA_MS) { ultimo = Date.now(); await esperar.avance(leidas, total); }
+    }
+  }
+  if (!j) throw new Error('sin datos');
+  return j;
+}
+
+/* La pantalla de espera del informe. Solo aparece cuando los datos vienen
+   comprimidos, que es cuando hay como para esperar; los informes chicos abren
+   de una y no la necesitan. */
+function pantallaCargando() {
+  const caja = el('div', 'gf-cargando',
+    '<div class="gf-cargando-caja">'
+    + '<div class="gf-cargando-tit">Abriendo el informe</div>'
+    + '<div class="gf-cargando-barra"><i></i></div>'
+    + '<div class="gf-cargando-txt">Un momento\u2026</div></div>');
+  document.body.appendChild(caja);
+  const barra = caja.querySelector('.gf-cargando-barra i');
+  const txt = caja.querySelector('.gf-cargando-txt');
+  return {
+    async paso(t) { txt.textContent = t + '\u2026'; await pintar(); },
+    async avance(hechas, total) {
+      if (total) barra.style.width = Math.min(100, Math.round(hechas * 100 / total)) + '%';
+      txt.textContent = nf(0).format(hechas) + ' de ' + nf(0).format(total) + ' filas';
+      await respirar();
+    },
+    cerrar() { caja.remove(); }
+  };
+}
+
+GF.reportHTML = async function (json, title, opts) {
   opts = opts || {};
   const txt = id => { const e = document.getElementById(id); return e ? e.textContent : ''; };
   const css = txt('gf-style').split('/* ---------- editor ---------- */')[0];
   const xlsx = opts.xlsx ? txt('gf-lib-xlsx') : '';
   // Los datos van solo con caracteres ASCII (acentos como \u00e9): as\u00ed el informe no se rompe si alguien
-  // lo re-guarda o lo reenv\u00eda con otra codificaci\u00f3n.
-  const data = JSON.stringify(json).replace(/</g, '\\u003c').replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  // lo re-guarda o lo reenv\u00eda con otra codificaci\u00f3n. El base64 ya es ASCII de por s\u00ed.
+  let celdas = 0;
+  (json.tables || []).forEach(t => { celdas += (t.rows || []).length * (t.columns || []).length; });
+  const comprimido = celdas > CELDAS_COMPRIMIR && typeof CompressionStream === 'function';
+  const data = comprimido
+    ? aBase64(await comprimirJSON(json))
+    : JSON.stringify(json).replace(/</g, '\\u003c').replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  const tipoDatos = comprimido
+    ? ' type="application/gzip" data-fmt="' + FMT_COMPRIMIDO + '"'
+    : ' type="application/json"';
   return '<!DOCTYPE html>\n<html lang="es" data-theme="light">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<meta name="generator" content="Galgo ' + GF.version + '">\n<title>' + esc(title).replace(/[\u0080-\uffff]/g, c => '&#' + c.charCodeAt(0) + ';') + '</title>\n<style id="gf-style">' + css + '</style>\n</head>\n<body>\n<div id="gf-app"></div>\n<script id="gf-lib-chart">' + txt('gf-lib-chart') + '<\/script>\n'
     + (xlsx ? '<script id="gf-lib-xlsx">' + xlsx + '<\/script>\n' : '')
-    + '<script id="gf-engine">' + txt('gf-engine') + '<\/script>\n<script type="application/json" id="gf' + '-data">' + data + '<\/script>\n<script>GF.bootView();<\/script>\n</body>\n</html>\n';
+    + '<script id="gf-engine">' + txt('gf-engine') + '<\/script>\n<script' + tipoDatos + ' id="gf' + '-data">' + data + '<\/script>\n<script>GF.bootView();<\/script>\n</body>\n</html>\n';
 };
 
 /* ---------------- actualizar los datos desde el informe ----------------
@@ -1534,7 +1759,7 @@ GF.usedCids = function () {
 };
 GF.saveReport = async function () {
   const json = GF.reportJSON();
-  const blob = new Blob([GF.reportHTML(json, GF.cfg.title || 'Informe', { xlsx: true })], { type: 'text/html;charset=utf-8' });
+  const blob = new Blob([await GF.reportHTML(json, GF.cfg.title || 'Informe', { xlsx: true })], { type: 'text/html;charset=utf-8' });
   const fname = slug(GF.cfg.title || 'informe') + '.html';
   let saved = '';
   if (window.showSaveFilePicker) {
@@ -3116,10 +3341,26 @@ document.addEventListener('keydown', e => {
 }, true);
 
 /* ---------------- informe exportado ---------------- */
-GF.bootView = function () {
+GF.bootView = async function () {
   const nodo = document.getElementById('gf-data');
-  let j = null, mal = 'Este informe no trae sus datos.';
-  if (nodo) { try { j = GF.safeParse(nodo.textContent); mal = GF.checkProject(j); } catch (e) { mal = 'Los datos de este informe est\u00e1n da\u00f1ados.'; } }
+  let j = null, mal = 'Este informe no trae sus datos.', esperar = null;
+  if (nodo) {
+    // Los informes chicos traen el JSON a la vista; los grandes, comprimido.
+    // Los de versiones anteriores siempre son del primer tipo, y siguen abriendo.
+    const comprimido = nodo.getAttribute('data-fmt') === FMT_COMPRIMIDO;
+    esperar = comprimido ? pantallaCargando() : null;
+    try {
+      const crudo = nodo.textContent;
+      // el bloque de datos ya esta leido: dejarlo tambien en el documento son
+      // decenas de MB de mas justo cuando mas apretada esta la memoria
+      if (comprimido) nodo.textContent = '';
+      j = comprimido ? await leerComprimido(crudo, esperar) : GF.safeParse(crudo);
+      mal = GF.checkProject(j);
+    } catch (e) {
+      mal = 'Los datos de este informe est\u00e1n da\u00f1ados.';
+    }
+    if (mal && esperar) esperar.cerrar();
+  }
   if (mal) {
     const app = document.getElementById('gf-app');
     if (app) app.innerHTML = '<div class="gf-rotos"><h1>No se pudo abrir el informe</h1><p>' + esc(mal) + '</p>'
@@ -3129,6 +3370,9 @@ GF.bootView = function () {
   }
   GF.mode = 'view';
   GF.cfg = GF.cleanCfg(j.cfg).cfg; GF.meta = j.meta || null;
+  // Preparar las tablas y dibujar es la parte larga de verdad, y no se puede
+  // partir: se avisa de que se trata para que la espera al menos se entienda.
+  if (esperar) await esperar.paso('Preparando las tablas');
   if (j.tables) GF.setModel(j.tables, j.mainId);
   else GF.setTyped((j.meta && j.meta.source) || '', j.columns, j.rows);
   GF.setFavicon();
@@ -3136,7 +3380,9 @@ GF.bootView = function () {
   GF.rt.page = start ? start.id : null;
   let t;
   window.addEventListener('resize', () => { clearTimeout(t); t = setTimeout(() => { if (!GF.rt.page) GF.refresh(); }, 200); });
+  if (esperar) await esperar.paso('Dibujando el tablero');
   GF.render(document.getElementById('gf-app'));
+  if (esperar) esperar.cerrar();
 };
 })();
 </script>
@@ -5650,7 +5896,7 @@ function exportDialog() {
     }
   ]);
 }
-function buildAndDownload(keep) {
+async function buildAndDownload(keep) {
   const D = GF.data;
   const names = new Set();
   GF.tables().forEach(t => t.columns.forEach(c => { if (keep.has(GF.cidOf(t.id, c.name))) names.add(c.name); }));
@@ -5662,7 +5908,12 @@ function buildAndDownload(keep) {
     GF.cfg.widgets.forEach(W => { if (W.cols && W.cols.length) W.cols = W.cols.filter(c => names.has(c)); });
     const json = GF.reportJSON(keep);
     GF.cfg = prevCfg;
-    html = GF.reportHTML(json, GF.cfg.title, { xlsx: !!GF.cfg.updatable });
+    // Comprimir un informe grande puede llevar varios segundos: sin este aviso
+    // parece que no pasara nada, que es justo lo que veniamos de arreglar.
+    let celdas = 0;
+    GF.tables().forEach(t => { celdas += t.rows.length * t.columns.length; });
+    if (celdas > 200000) GF.toast('Generando el informe\u2026');
+    html = await GF.reportHTML(json, GF.cfg.title, { xlsx: !!GF.cfg.updatable });
   } catch (e) {
     // Con demasiados datos el informe no entra en un solo texto y el navegador
     // corta (\u00abInvalid string length\u00bb). Hasta ahora no se mostraba nada: se tocaba
