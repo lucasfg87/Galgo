@@ -304,7 +304,10 @@ a.gf-made:hover .gf-word { text-decoration: underline; text-underline-offset: 3p
 .ed-left, .ed-right { background: var(--surface); overflow: auto; min-height: 0; }
 .ed-left { border-right: 1px solid var(--line); }
 .ed-right { border-left: 1px solid var(--line); }
-.ed-center { overflow: auto; min-height: 0; }
+/* scrollbar-gutter reserva el lugar de la barra este puesta o no, asi el ancho
+   del centro no cambia cuando aparece. Sin esto el tablero se corria 15 px de
+   golpe al cruzar el alto donde la barra hace falta. */
+.ed-center { overflow: auto; min-height: 0; scrollbar-gutter: stable; }
 .ed-sec { padding: 14px 16px; border-bottom: 1px solid var(--line); }
 .ed-h { font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-3); margin: 0 0 8px; display: flex; align-items: center; justify-content: space-between; }
 .ed-file { font-weight: 600; word-break: break-word; }
@@ -707,7 +710,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 (function () {
 'use strict';
 const GF = window.GF = window.GF || {};
-GF.version = '1.12';
+GF.version = '1.13';
 GF.mode = 'view';
 GF.cfg = { title: 'Informe', subtitle: '', widgets: [], filters: [] };
 GF.data = null;
@@ -3962,7 +3965,29 @@ function renderRail() {
 
 /* ---------------- zoom del lienzo ---------------- */
 const REPORT_W = 1320;
-function fitScale() { const w = center.clientWidth - 40; return Math.max(0.35, Math.min(1, w / REPORT_W)); }
+/* El ancho de la barra de scroll del sistema. En Windows ocupa unos 15 px; en
+   Mac, y en los navegadores con barras que se superponen, ocupa cero. */
+let anchoBarraCache = null;
+function anchoBarra() {
+  if (anchoBarraCache != null) return anchoBarraCache;
+  const d = document.createElement('div');
+  d.style.cssText = 'position:absolute;top:-9999px;width:100px;height:100px;overflow:scroll;visibility:hidden';
+  document.body.appendChild(d);
+  anchoBarraCache = d.offsetWidth - d.clientWidth;
+  d.remove();
+  return anchoBarraCache;
+}
+
+/* El ancho se mide SIN contar la barra de scroll, este puesta o no.
+   Si se usara clientWidth, que la incluye o no segun el momento, el editor
+   temblaba: mas ancho -> mas escala -> el tablero queda mas alto -> aparece la
+   barra -> 15 px menos de ancho -> menos escala -> el tablero entra -> se va la
+   barra, y vuelta a empezar, una vez por cuadro. Pasaba solo en una franja
+   angosta de altos de ventana, y solo donde la barra ocupa lugar. */
+function fitScale() {
+  const w = center.offsetWidth - anchoBarra() - 40;
+  return Math.max(0.35, Math.min(1, w / REPORT_W));
+}
 function curScale() { return S.zoom === 'fit' || !S.zoom ? fitScale() : S.zoom; }
 function sizeStage() {
   if (!S.stage || !S.stageOuter) return;
@@ -3973,9 +3998,14 @@ function sizeStage() {
 function applyZoom() {
   if (!S.stage) return;
   const sc = curScale();
-  S.scale = sc;
-  S.stage.style.transform = sc === 1 ? '' : 'scale(' + sc + ')';
-  sizeStage();
+  // Si la escala no cambio no se toca el lienzo: escribir los mismos estilos
+  // vuelve a disparar el observador de tamano, y es por ahi por donde entran
+  // los bucles. El alto lo mantiene al dia el observador del propio lienzo.
+  if (S.scale == null || sc !== S.scale) {
+    S.scale = sc;
+    S.stage.style.transform = sc === 1 ? '' : 'scale(' + sc + ')';
+    sizeStage();
+  }
   const lab = center.querySelector('.ed-zoom-v'); if (lab) lab.textContent = Math.round(sc * 100) + ' %';
   const fit = center.querySelector('.ed-zoom-fit'); if (fit) fit.classList.toggle('on', S.zoom === 'fit');
 }

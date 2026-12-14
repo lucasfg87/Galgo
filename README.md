@@ -56,6 +56,7 @@ Qué protege Galgo, qué no protege y cómo reportar un problema de seguridad: [
 
 ## Versiones
 
+- **1.13:** arregla un temblor de la pantalla en el editor. Pasaba en Windows, con la ventana en ciertos altos justos: el tablero se reescalaba, eso hacía aparecer la barra de scroll, la barra cambiaba el ancho disponible, y volvía a reescalarse, muchas veces por segundo.
 - **1.12:** los informes abren más rápido. El resumen de cada columna ahora viaja hecho dentro del archivo, en vez de recalcularse al abrirlo: con un millón de filas son casi dos segundos menos.
 - **1.11:** los informes con muchos datos pesan alrededor de la cuarta parte, porque los datos viajan comprimidos: uno de un millón de filas pasó de 108 MB a 28 MB. Mientras abre muestra en qué va, en vez de quedarse en blanco. Y el tope pasó de 500.000 a 1.500.000 filas.
 - **1.10:** lee archivos CSV grandes, que hasta ahora fallaban arriba de unas 124.500 filas con un error sin explicación; avisa al cargar los datos si no van a entrar en un informe para compartir, así se entera quien lo arma y no quien lo recibe; y avisa si la exportación no se puede completar, en lugar de no hacer nada.
