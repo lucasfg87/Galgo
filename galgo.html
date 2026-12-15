@@ -710,7 +710,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 (function () {
 'use strict';
 const GF = window.GF = window.GF || {};
-GF.version = '1.13';
+GF.version = '1.14';
 GF.mode = 'view';
 GF.cfg = { title: 'Informe', subtitle: '', widgets: [], filters: [] };
 GF.data = null;
@@ -1327,6 +1327,15 @@ GF.setModel = function (tables, mainId) {
    La comparten el editor y el informe (bot\u00f3n \u00abActualizar datos\u00bb). El Excel necesita la biblioteca XLSX. */
 function decodeText(buf) {
   let t = new TextDecoder('utf-8').decode(buf);
+  /* Un texto de JavaScript no puede tener mas de 536.870.888 caracteres, unos
+     512 MB. Pasado ese tamano TextDecoder no avisa: devuelve vacio. Sin este
+     control, Galgo seguia de largo y terminaba diciendo \u00abNo se encontraron
+     filas con datos\u00bb, que le echa la culpa al archivo en vez de explicar que
+     es demasiado grande para abrirlo de una sola vez. */
+  if (!t.length && buf.byteLength) {
+    throw new Error('el archivo pesa ' + Math.round(buf.byteLength / 1e6)
+      + ' MB y el navegador no puede abrir de una sola vez archivos de texto de m\u00e1s de unos 500 MB');
+  }
   if (t.includes('\ufffd')) t = new TextDecoder('windows-1252').decode(buf);
   return t.replace(/^\ufeff/, '');
 }
