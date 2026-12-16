@@ -50,13 +50,14 @@ Qué protege Galgo, qué no protege y cómo reportar un problema de seguridad: [
 ## Límites
 
 - Pensado para volúmenes de una hoja de Excel. Con más datos, la velocidad depende de la computadora. No es una herramienta de big data.
-- Un archivo de texto (CSV) no puede superar los 500 MB aproximadamente: es un límite del navegador, que no puede manejar un texto más largo que ese. Con archivos más grandes, conviene recortar columnas o partirlos por período antes de abrirlos.
+- Un CSV se lee de a pedazos, así que no hay un tope de tamaño de archivo: el límite es la memoria que el navegador le deja a la pestaña. Cada millón de filas por diez columnas ocupa unos 250 MB, y Chrome suele dar entre 3.500 y 4.200 MB según la memoria de la máquina. Un CSV de 784 MB con 8.800.000 filas abre y se puede trabajar. Si no entra, Galgo lo dice.
 - El informe exportado admite hasta 1.500.000 de filas y 15.000.000 de celdas, contando filas por columnas: con 10 columnas son 1.500.000 filas. Los datos viajan comprimidos, así que un informe de un millón de filas pesa unos 28 MB y se abre en unos segundos. El editor aguanta más que eso, así que Galgo avisa al cargar los datos cuando no van a entrar en un informe.
 - Probado en Chrome y Edge, que son los recomendados. El guardado en una carpeta elegida y el autoguardado requieren esos navegadores; en otros, los archivos se descargan.
 - En el celular, el informe tiene que abrirse en el navegador. Algunas vistas previas de WhatsApp o del correo no ejecutan el archivo y lo muestran en blanco: en ese caso, usar «Abrir con» → Chrome o Safari.
 
 ## Versiones
 
+- **1.15:** trabaja con millones de filas. Los datos se guardan por columna en vez de por fila, así que ocupan alrededor de la mitad de memoria, y los filtros y agrupamientos recorren esas columnas en vez de preguntar celda por celda: con un millón de filas el tablero se redibuja en medio segundo en vez de cuatro. Los CSV se leen de a pedazos, así que ya no hay tope de tamaño de archivo: uno de 784 MB con 8.800.000 filas abre en menos de un minuto, cuando antes avisaba que no podía. El tablero automático ya no incluye la tabla con todos los registros, porque lo que muestra Galgo es información agrupada; los datos tal como se cargaron se ven con «Ver datos» en el panel. De paso el informe se lleva solo las columnas que el tablero usa, así que pesa bastante menos y abre más rápido.
 - **1.14:** si un archivo es demasiado grande para el navegador, Galgo lo dice con el tamaño y el límite. Antes avisaba que no había encontrado filas, que hacía pensar que el archivo estaba mal.
 - **1.13:** arregla un temblor de la pantalla en el editor. Pasaba en Windows, con la ventana en ciertos altos justos: el tablero se reescalaba, eso hacía aparecer la barra de scroll, la barra cambiaba el ancho disponible, y volvía a reescalarse, muchas veces por segundo.
 - **1.12:** los informes abren más rápido. El resumen de cada columna ahora viaja hecho dentro del archivo, en vez de recalcularse al abrirlo: con un millón de filas son casi dos segundos menos.

@@ -154,11 +154,11 @@ button { cursor: pointer; }
 .gf-lmore { color: var(--ink-3); font-size: 12px; padding: 6px; }
 
 .gf-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: grid; place-items: center; z-index: 2000; padding: 16px; }
-.gf-modal { background: var(--surface); border-radius: 14px; box-shadow: var(--shadow); width: min(560px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; border: 1px solid var(--line); }
+.gf-modal { background: var(--surface); border-radius: 14px; box-shadow: var(--shadow); width: min(560px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; border: 1px solid var(--line); min-width: 0; }
 .gf-modal-wide { width: min(1000px, 100%); }
 .gf-modal-h { padding: 16px 20px 4px; }
 .gf-modal-h h2 { margin: 0; font-size: 17px; font-weight: 650; }
-.gf-modal-b { padding: 10px 20px 8px; overflow: auto; }
+.gf-modal-b { padding: 10px 20px 8px; overflow: auto; min-width: 0; }
 .gf-modal-f { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px 16px; }
 .gf-btn { height: 34px; padding: 0 14px; border: 1px solid var(--line-2); background: var(--surface); border-radius: 8px; font-weight: 550; font-size: 13.5px; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .gf-btn:hover { background: var(--surface-2); }
@@ -279,6 +279,14 @@ a.gf-made:hover .gf-word { text-decoration: underline; text-underline-offset: 3p
 }
 
 /* ---------- editor ---------- */
+.gf-modal-prev { width: min(1320px, 100%); }
+.ed-prev-wrap { overflow: auto; max-height: 62vh; border: 1px solid var(--line); border-radius: 8px; }
+.ed-prev-t { width: max-content; min-width: 100%; }
+.ed-prev-t td, .ed-prev-t th { height: 29px; box-sizing: border-box; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+.ed-prev-t td.ed-prev-i { color: var(--ink-3); font-size: 12px; }
+.ed-prev-t tr.ed-prev-gap td { padding: 0; border: 0; }
+.ed-prev-t tr.ed-prev-gap:hover td { background: none; }
+
 .ed { display: grid; grid-template-rows: 52px 1fr; height: 100vh; }
 .ed-top { display: flex; align-items: center; gap: 10px; padding: 0 14px; background: var(--surface); border-bottom: 1px solid var(--line); min-width: 0; }
 .ed-brand { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 15px; margin-right: 8px; white-space: nowrap; }
@@ -710,7 +718,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 (function () {
 'use strict';
 const GF = window.GF = window.GF || {};
-GF.version = '1.14';
+GF.version = '1.15';
 GF.mode = 'view';
 GF.cfg = { title: 'Informe', subtitle: '', widgets: [], filters: [] };
 GF.data = null;
@@ -952,14 +960,156 @@ function perfilUsable(p, n) {
     && typeof x.monthly === 'boolean');
 }
 
+/* ---------------- acceso a los datos ----------------
+   Todo lo que lee una celda pasa por aca. Hoy los datos son un arreglo por fila
+   con los valores adentro, y estas funciones no hacen mas que ir a buscarlo:
+   son exactamente lo mismo que escribirlo a mano. Existen para que el dia que
+   se guarden por columna haya un solo lugar que cambiar, en vez de los setenta
+   y pico repartidos por todo el codigo.
+   La fila entera (GF.fila) se usa solo donde de verdad hace falta: la tabla de
+   detalle y la exportacion. En los lugares calientes se lee celda por celda. */
+/* ---- el almacen por columnas ----
+   Una columna de numeros o fechas es un Float64Array (las fechas son el instante
+   en milisegundos, igual que antes); NaN es el vacio. Una columna de texto es un
+   Int32Array de codigos mas la tabla de valores distintos, con el codigo 0
+   reservado para el vacio. Es la misma idea que usa un QVD.
+   Cuando una columna de texto tiene casi tantos valores distintos como filas
+   \u2014un numero de documento, un identificador\u2014 el diccionario no ahorra nada y
+   encima cuesta: esas se guardan con el texto todo junto y un arreglo de
+   posiciones. */
+const CRECE = 65536;
+
+function colTexto() { return { tipo: 'text', cod: new Int32Array(0), dic: [''], idx: new Map([['', 0]]) }; }
+function colNum(tipo) { return { tipo, val: new Float64Array(0) }; }
+
+function nuevoAlmacen(columns, rows) {
+  const n = rows.length, nc = columns.length;
+  const cols = columns.map(c => (c.type === 'text' ? colTexto() : colNum(c.type)));
+  for (let k = 0; k < nc; k++) {
+    const c = cols[k];
+    if (c.tipo === 'text') c.cod = new Int32Array(n); else c.val = new Float64Array(n);
+  }
+  for (let i = 0; i < n; i++) {
+    const r = rows[i];
+    for (let k = 0; k < nc; k++) {
+      const c = cols[k], v = r ? r[k] : null;
+      if (c.tipo === 'text') {
+        if (v == null) { c.cod[i] = 0; continue; }
+        const s = String(v);
+        let q = c.idx.get(s);
+        if (q === undefined) { q = c.dic.length; c.dic.push(s); c.idx.set(s, q); }
+        c.cod[i] = q;
+      } else {
+        c.val[i] = (v == null) ? NaN : v;
+      }
+    }
+  }
+  return { n, cols };
+}
+
+/* Una columna mas, armada mirando otra tabla fila por fila (las que vienen de
+   una relacion). idx dice, para cada fila de esta tabla, que fila de la otra le
+   toca, o -1 si ninguna. */
+function colDesdeOtra(destinoN, otroAlm, ci, idx) {
+  const o = otroAlm.cols[ci];
+  if (o.tipo === 'text') {
+    const c = { tipo: 'text', cod: new Int32Array(destinoN), dic: o.dic, idx: o.idx };
+    for (let i = 0; i < destinoN; i++) { const j = idx[i]; c.cod[i] = j < 0 ? 0 : o.cod[j]; }
+    return c;
+  }
+  const c = { tipo: o.tipo, val: new Float64Array(destinoN) };
+  for (let i = 0; i < destinoN; i++) { const j = idx[i]; c.val[i] = j < 0 ? NaN : o.val[j]; }
+  return c;
+}
+
+/* ---- los originales, tal como vinieron del archivo ----
+   Hacen falta para dos cosas: poder cambiarle el tipo a una columna despues de
+   cargarla, y distinguir una celda vacia de una que no se pudo convertir.
+   De un CSV vienen todos como texto, y ahi se guardan por columna con
+   diccionario, que es donde estan los megas: con un millon de filas pasaban de
+   202 MB a unos 50. Desde Excel pueden venir numeros, fechas o booleanos; en
+   ese caso se dejan como estaban, porque pasarlos a texto perderia informacion
+   y ademas una hoja de Excel no pasa del millon de filas. */
+function crudoColumnar(nc, raw) {
+  const n = raw.length, cols = [];
+  for (let k = 0; k < nc; k++) cols.push({ cod: new Int32Array(n), dic: [null], idx: new Map(), plano: null });
+  for (let i = 0; i < n; i++) {
+    const r = raw[i];
+    for (let k = 0; k < nc; k++) {
+      const v = r ? r[k] : null;
+      if (v == null || v === '') { cols[k].cod[i] = 0; continue; }
+      if (typeof v !== 'string') return null;      // vino de Excel: no se toca
+      const c = cols[k];
+      if (c.plano) { c.plano[i] = v; continue; }
+      let q = c.idx.get(v);
+      if (q === undefined) { q = c.dic.length; c.dic.push(v); c.idx.set(v, q); }
+      c.cod[i] = q;
+    }
+    if (((i + 1) & (REVISAR_CADA - 1)) === 0) {
+      for (let k = 0; k < nc; k++) { const c = cols[k]; if (!c.plano && c.dic.length > (i + 1) * 0.5) aPlano(c, i + 1); }
+    }
+  }
+  for (const c of cols) { if (c.plano) { c.plano.length = n; continue; } c.idx = null; }
+  return { n, cols };
+}
+/* Una columna de originales que viene de otra tabla por una relacion. */
+function crudoDesdeOtra(destinoN, otro, ci, idx) {
+  const o = otro && otro.cols[ci];
+  if (o && o.plano) {
+    const plano = new Array(destinoN);
+    for (let i = 0; i < destinoN; i++) { const j = idx[i]; plano[i] = j < 0 ? null : o.plano[j]; }
+    return { plano, cod: null, dic: null, idx: null };
+  }
+  const c = { cod: new Int32Array(destinoN), dic: o ? o.dic : [null], idx: null, plano: null };
+  if (o) for (let i = 0; i < destinoN; i++) { const j = idx[i]; c.cod[i] = j < 0 ? 0 : o.cod[j]; }
+  return c;
+}
+GF.nCrudo = t => (t.crudo ? t.crudo.n : (t.raw ? t.raw.length : -1));
+GF.crudo = (t, i, ci) => {
+  if (t.crudo) {
+    const c = t.crudo.cols[ci];
+    if (!c) return null;
+    return c.plano ? (c.plano[i] === undefined ? null : c.plano[i]) : c.dic[c.cod[i]];
+  }
+  return t.raw ? t.raw[i][ci] : null;
+};
+GF.hayCrudo = t => !!(t.crudo || t.raw);
+
+GF.val = (D, i, ci) => {
+  const A = D.alm;
+  if (!A) return D.rows[i][ci];
+  const c = A.cols[ci];
+  if (!c) return null;
+  if (c.tipo === 'text') { const q = c.cod[i]; return q ? c.dic[q] : null; }
+  const v = c.val[i];
+  return v === v ? v : null;          // NaN es el vacio
+};
+GF.nFilas = D => (D.alm ? D.alm.n : D.rows.length);
+/* La columna de codigos de una columna de texto con diccionario, o null si no
+   la tiene (datos todavia en filas, o una columna de valores todos distintos).
+   Sirve para recorrer por codigo en vez de por texto, que es donde esta la
+   diferencia de velocidad: comparar enteros en vez de armar y buscar cadenas. */
+GF.codigos = (D, ci) => {
+  const A = D.alm; if (!A) return null;
+  const c = A.cols[ci];
+  return (c && c.tipo === 'text' && c.cod) ? c : null;
+};
+GF.fila = (D, i) => {
+  if (!D.alm) return D.rows[i];
+  const out = new Array(D.alm.cols.length);
+  for (let k = 0; k < out.length; k++) out[k] = GF.val(D, i, k);
+  return out;
+};
+
 function computeProfile(D) {
   D.profile = D.columns.map((c, ci) => {
     let nulls = 0, inv = 0, mn = Infinity, mx = -Infinity, monthly = c.type === 'date';
     const set = new Set();
-    for (let r = 0; r < D.rows.length; r++) {
-      const v = D.rows[r][ci];
+    const nFil = GF.nFilas(D);
+    for (let r = 0; r < nFil; r++) {
+      const v = GF.val(D, r, ci);
       if (v == null) {
-        const rv = D.raw ? D.raw[r][ci] : null;
+        const rv = GF.hayCrudo(D) ? GF.crudo(D, r, ci) : null;
         if (rv == null || (typeof rv === 'string' && rv.trim() === '')) nulls++; else inv++;
         continue;
       }
@@ -989,25 +1139,57 @@ GF.refTables = () => GF.tables().filter(t => GF.model && t.id !== GF.model.mainI
 function ownCols(t) { return t.columns.length; }
 function truncRows(t) {
   const n = ownCols(t);
-  if (t.rows) for (const r of t.rows) if (r.length > n) r.length = n;
   if (t.raw) for (const r of t.raw) if (r.length > n) r.length = n;
+  if (t.crudo && t.crudo.cols.length > n) t.crudo.cols.length = n;
 }
+/* Arma el almacen de la tabla a partir de los originales, sin dejar en el medio
+   una copia entera de la grilla convertida: se van armando las columnas. */
 function retypeTable(t) {
   truncRows(t);
-  if (t.raw) t.rows = t.raw.map(r => t.columns.map((c, i) => convert(r[i], c.type)[0]));
+  // la primera vez los originales llegan como filas; se pasan a columnas y se
+  // sueltan, salvo que vengan de Excel y no sean todos texto
+  if (t.raw && !t.crudo) {
+    const c = crudoColumnar(t.columns.length, t.raw);
+    if (c) { t.crudo = c; t.raw = null; }
+  }
+  if (GF.hayCrudo(t)) {
+    const nc = t.columns.length, n = GF.nCrudo(t);
+    const cols = t.columns.map(c => (c.type === 'text' ? colTexto() : colNum(c.type)));
+    for (let k = 0; k < nc; k++) {
+      const c = cols[k];
+      if (c.tipo === 'text') c.cod = new Int32Array(n); else c.val = new Float64Array(n);
+    }
+    for (let i = 0; i < n; i++) {
+      for (let k = 0; k < nc; k++) {
+        const v = convert(GF.crudo(t, i, k), t.columns[k].type)[0], c = cols[k];
+        if (c.tipo === 'text') {
+          if (v == null) { c.cod[i] = 0; continue; }
+          let q = c.idx.get(v);
+          if (q === undefined) { q = c.dic.length; c.dic.push(v); c.idx.set(v, q); }
+          c.cod[i] = q;
+        } else c.val[i] = (v == null) ? NaN : v;
+      }
+    }
+    t.alm = { n, cols };
+  }
   computeProfile(t);
 }
+/* raw puede venir como filas (Excel, o datos cargados a mano) o ya por columnas
+   (el lector en chorro de CSV). */
 GF.mkTable = function (name, headers, raw, types) {
+  const porCol = !!(raw && raw.cols && typeof raw.n === 'number');
+  const nMuestra = porCol ? raw.n : (raw ? raw.length : 0);
+  const dato = (r, i) => (porCol ? (raw.cols[i].plano ? raw.cols[i].plano[r] : raw.cols[i].dic[raw.cols[i].cod[r]]) : raw[r][i]);
   const cols = headers.map((h, i) => {
     let t = types && types[h];
     if (!t) {
       const sample = [];
-      for (let r = 0; r < raw.length && sample.length < 2000; r++) { const v = raw[r][i]; if (v != null && !(typeof v === 'string' && v.trim() === '')) sample.push(v); }
+      for (let r = 0; r < nMuestra && sample.length < 2000; r++) { const v = dato(r, i); if (v != null && !(typeof v === 'string' && v.trim() === '')) sample.push(v); }
       t = inferType(h, sample);
     }
     return { name: h, type: t };
   });
-  const t = { id: 't' + (++tidSeq), name, columns: cols, raw, rows: [], profile: [] };
+  const t = { id: 't' + (++tidSeq), name, columns: cols, raw: porCol ? null : raw, crudo: porCol ? raw : null, alm: null, profile: [] };
   retypeTable(t);
   return t;
 };
@@ -1025,8 +1207,9 @@ function joinKey(v) {
 function ciKey(k) { return k && k[0] === 's' ? 's' + k.slice(1).toLowerCase() : k; }
 function refMap(refT, ri) {
   const map = new Map(); let dup = 0, dupKeys = 0;
-  for (let i = 0; i < refT.rows.length; i++) {
-    const k = joinKey(refT.rows[i][ri]);
+  const nRef = GF.nFilas(refT);
+  for (let i = 0; i < nRef; i++) {
+    const k = joinKey(GF.val(refT, i, ri));
     if (k == null) continue;
     if (map.has(k)) { dup++; if (map.get(k) >= 0) { dupKeys++; map.set(k, ~map.get(k)); } continue; }
     map.set(k, i);
@@ -1043,8 +1226,9 @@ GF.relQuality = function (mainT, refT, key, refKey) {
   let matched = 0, nulls = 0, caseFix = 0;
   const miss = new Map(), used = new Set();
   const lower = new Map();
-  for (let i = 0; i < mainT.rows.length; i++) {
-    const v = mainT.rows[i][mi], k = joinKey(v);
+  const nMain = GF.nFilas(mainT);
+  for (let i = 0; i < nMain; i++) {
+    const v = GF.val(mainT, i, mi), k = joinKey(v);
     if (k == null) { nulls++; continue; }
     if (map.has(k)) { matched++; used.add(k); continue; }
     miss.set(k, (miss.get(k) || 0) + 1);
@@ -1053,13 +1237,13 @@ GF.relQuality = function (mainT, refT, key, refKey) {
     for (const k of map.keys()) { const c = ciKey(k); if (!lower.has(c)) lower.set(c, k); }
     for (const [k, n] of miss) if (lower.has(ciKey(k))) caseFix += n;
   }
-  const total = mainT.rows.length;
+  const total = GF.nFilas(mainT);
   const sample = [...miss.keys()].slice(0, 12).map(k => k.slice(1));
   return {
     total, matched, nulls, unmatched: total - matched - nulls,
     pct: total ? matched / total * 100 : 0,
     missKeys: miss.size, sample, caseFix,
-    dup, dupKeys, orphanRefs: refT.rows.length - used.size
+    dup, dupKeys, orphanRefs: GF.nFilas(refT) - used.size
   };
 };
 /* Propone con qu\u00e9 columnas unir una tabla nueva: compara los valores, no solo los nombres. */
@@ -1069,15 +1253,16 @@ GF.suggestRel = function (refT, mainT) {
   let best = null;
   refT.columns.forEach((rc, ri) => {
     const { map } = refMap(refT, ri);
-    if (map.size < Math.min(2, refT.rows.length)) return;
+    if (map.size < Math.min(2, GF.nFilas(refT))) return;
     // Una columna sirve como clave de la referencia si casi no repite valores
-    if (map.size < refT.rows.length * 0.9) return;
+    if (map.size < GF.nFilas(refT) * 0.9) return;
     mainT.columns.forEach((mc, mi) => {
       if ((mc.type === 'number') !== (rc.type === 'number') && mc.type !== 'text' && rc.type !== 'text') return;
       let hit = 0, n = 0;
-      const step = Math.max(1, Math.floor(mainT.rows.length / 4000));
-      for (let i = 0; i < mainT.rows.length; i += step) {
-        const k = joinKey(mainT.rows[i][mi]); if (k == null) continue;
+      const nM = GF.nFilas(mainT);
+      const step = Math.max(1, Math.floor(nM / 4000));
+      for (let i = 0; i < nM; i += step) {
+        const k = joinKey(GF.val(mainT, i, mi)); if (k == null) continue;
         n++; if (map.has(k)) hit++;
       }
       if (!n) return;
@@ -1093,11 +1278,12 @@ GF.suggestRel = function (refT, mainT) {
 function joinIndex(mainT, refT, rel) {
   const mi = mainT.columns.findIndex(c => c.name === rel.key);
   const ri = refT.columns.findIndex(c => c.name === rel.refKey);
-  const idx = new Int32Array(mainT.rows.length).fill(-1);
+  const nMi = GF.nFilas(mainT);
+  const idx = new Int32Array(nMi).fill(-1);
   if (mi < 0 || ri < 0) return idx;
   const { map } = refMap(refT, ri);
-  for (let i = 0; i < mainT.rows.length; i++) {
-    const k = joinKey(mainT.rows[i][mi]);
+  for (let i = 0; i < nMi; i++) {
+    const k = joinKey(GF.val(mainT, i, mi));
     if (k == null) continue;
     const j = map.get(k);
     if (j !== undefined) idx[i] = j;
@@ -1112,6 +1298,8 @@ GF.buildViews = function () {
   const main = GF.mainTable() || M.tables[0];
   truncRows(main);
   const cols = main.columns.map(c => ({ name: c.name, type: c.type, tid: main.id, src: c.name }));
+  const almCols = main.alm.cols.slice();
+  const crudoCols = main.crudo ? main.crudo.cols.slice() : null;
   const used = new Set(cols.map(c => c.name));
   for (const t of GF.refTables()) {
     if (!t.rel) continue;
@@ -1124,17 +1312,20 @@ GF.buildViews = function () {
       if (used.has(nm)) { nm = t.name + ' \u00b7 ' + n; while (used.has(nm)) nm = t.name + ' \u00b7 ' + n + ' (' + (k++) + ')'; }
       used.add(nm); t.rel.n++;
       cols.push({ name: nm, type: t.columns[ci].type, tid: t.id, src: n });
-      const R = main.rows, N = R.length;
-      for (let i = 0; i < N; i++) { const j = idx[i]; R[i].push(j < 0 ? null : t.rows[j][ci]); }
-      if (main.raw) { const W = main.raw; for (let i = 0; i < W.length; i++) { const j = idx[i]; W[i].push(j < 0 ? null : (t.raw ? t.raw[j][ci] : null)); } }
+      // La columna que viene de la otra tabla se arma aparte, para la vista. La
+      // tabla principal queda intacta: antes se le empujaban columnas a cada
+      // fila y despues habia que recortarlas.
+      almCols.push(colDesdeOtra(main.alm.n, t.alm, ci, idx));
+      if (crudoCols) crudoCols.push(crudoDesdeOtra(main.alm.n, t.crudo, ci, idx));
+      else if (main.raw) { const W = main.raw; for (let i = 0; i < W.length; i++) { const j = idx[i]; W[i].push(j < 0 ? null : (t.raw ? t.raw[j][ci] : null)); } }
     });
   }
-  const mv = { name: main.name, tid: main.id, columns: cols, rows: main.rows, raw: main.raw, profile: [] };
+  const mv = { name: main.name, tid: main.id, columns: cols, alm: { n: main.alm.n, cols: almCols }, crudo: crudoCols ? { n: main.crudo.n, cols: crudoCols } : null, raw: main.raw, profile: [] };
   computeProfile(mv);
   GF.views[main.id] = mv;
   cols.forEach(c => { GF.colIndex[c.name] = c.tid + '\u0001' + c.src; });
   for (const t of GF.refTables()) {
-    GF.views[t.id] = { name: t.name, tid: t.id, columns: t.columns.map(c => ({ name: c.name, type: c.type, tid: t.id, src: c.name })), rows: t.rows, raw: t.raw, profile: t.profile };
+    GF.views[t.id] = { name: t.name, tid: t.id, columns: t.columns.map(c => ({ name: c.name, type: c.type, tid: t.id, src: c.name })), alm: t.alm, crudo: t.crudo || null, raw: t.raw, profile: t.profile };
   }
   GF.data = mv;
   GF.rt.rankCache = {}; GF.rt.distinctCache = {};
@@ -1166,14 +1357,15 @@ GF.setRaw = function (name, headers, raw, types) {
 GF.replaceTableRaw = function (tid, name, headers, raw, types) {
   const t = GF.tableById(tid); if (!t) return null;
   const nt = GF.mkTable(name, headers, raw, types);
-  t.name = name; t.columns = nt.columns; t.rows = nt.rows; t.raw = nt.raw; t.profile = nt.profile;
+  t.name = name; t.columns = nt.columns; t.alm = nt.alm; t.crudo = nt.crudo || null; t.raw = nt.raw; t.profile = nt.profile;
   if (t.rel && t.rel.cols) t.rel.cols = t.rel.cols.filter(n => t.columns.some(c => c.name === n));
   GF.buildViews();
   return t;
 };
 GF.setTyped = function (name, columns, rows) {
   tidSeq = 0;
-  const t = { id: 't' + (++tidSeq), name, columns: columns.map(c => ({ name: c.name, type: c.type })), rows, raw: null, profile: [] };
+  const t = { id: 't' + (++tidSeq), name, columns: columns.map(c => ({ name: c.name, type: c.type })), alm: null, raw: null, profile: [] };
+  t.alm = nuevoAlmacen(t.columns, rows || []);
   computeProfile(t);
   GF.model = { tables: [t], mainId: t.id };
   GF.buildViews();
@@ -1248,7 +1440,7 @@ GF.avisoInforme = function (o) {
     if (!ts.length) return null;
     celdas = 0; filas = 0;
     for (const t of ts) {
-      const n = (t.rows || []).length;
+      const n = GF.nFilas(t);
       celdas += n * t.columns.length;
       if (n > filas) filas = n;
     }
@@ -1309,7 +1501,9 @@ GF.cleanCfg = function (c) {
 GF.setModel = function (tables, mainId) {
   tidSeq = 0;
   const ts = tables.map(d => {
-    const t = { id: d.id || 't' + (tidSeq + 1), name: d.name, columns: d.columns.map(c => ({ name: c.name, type: c.type })), raw: d.raw || null, rows: d.rows || [], profile: [] };
+    const t = { id: d.id || 't' + (tidSeq + 1), name: d.name, columns: d.columns.map(c => ({ name: c.name, type: c.type })), raw: d.raw || null, crudo: null, alm: null, profile: [] };
+    // los datos llegan como filas y se pasan a columnas una sola vez, al entrar
+    if (!d.raw) t.alm = nuevoAlmacen(t.columns, d.rows || []);
     const n = Number(String(t.id).replace(/\D/g, '')); if (n > tidSeq) tidSeq = n;
     if (t.raw) retypeTable(t);
     else if (perfilUsable(d.profile, t.columns.length)) t.profile = d.profile;
@@ -1409,6 +1603,7 @@ function cleanHeaders(headers, raw, width) {
   });
   return { headers: hs, raw: raw.map(r => keep.map(i => r[i] === undefined ? null : r[i])) };
 }
+GF.nCrudas = r => (!r ? 0 : (r.cols && typeof r.n === 'number') ? r.n : r.length);
 GF.io = { decodeText, parseCSV, sheetToRaw, cleanHeaders };
 GF.io.DATA_EXT = ['xlsx', 'xlsm', 'xls', 'ods', 'csv', 'tsv', 'txt'];
 // Nombre de la hoja guardado en el nombre de la fuente (\u00abarchivo.xlsx \u00b7 Hoja\u00bb)
@@ -1644,7 +1839,7 @@ GF.updateData = function () {
     box.appendChild(el('p', 'gf-upd-p', '\u00bfQu\u00e9 tabla quer\u00e9s actualizar? El archivo nuevo tiene que tener las mismas columnas que esa tabla.'));
     const m = GF.modal('Actualizar datos', box, [{ label: 'Cancelar' }]);
     ts.forEach(t => {
-      const b = el('button', 'gf-btn', '<b>' + esc(t.name) + '</b><span>' + nf(0).format(t.rows.length) + (t.rows.length === 1 ? ' fila' : ' filas') + (t.id === GF.model.mainId ? ' \u00b7 principal' : '') + '</span>');
+      const b = el('button', 'gf-btn', '<b>' + esc(t.name) + '</b><span>' + nf(0).format(GF.nFilas(t)) + (GF.nFilas(t) === 1 ? ' fila' : ' filas') + (t.id === GF.model.mainId ? ' \u00b7 principal' : '') + '</span>');
       b.onclick = () => { m.close(); pickUpdate(t.id); };
       box.appendChild(b);
     });
@@ -1699,16 +1894,17 @@ function applyUpdate(name, headers, raw, tid) {
   }
   // Solo entran las columnas que el informe ya ten\u00eda, en el mismo orden y con el mismo tipo.
   const idx = need.map(n => headers.indexOf(n));
-  const before = T.rows.length;
-  const prev = { snap: GF.tables().map(t => ({ t, name: t.name, raw: t.raw, rows: t.rows, profile: t.profile })), meta: GF.meta, fvals: GF.rt.fvals };
+  const before = GF.nFilas(T);
+  const prev = { snap: GF.tables().map(t => ({ t, name: t.name, raw: t.raw, crudo: t.crudo, alm: t.alm, profile: t.profile })), meta: GF.meta, fvals: GF.rt.fvals };
   T.name = name;
   T.raw = raw.map(r => idx.map(i => r[i] === undefined ? null : r[i]));
+  T.crudo = null;
   retypeTable(T);
   GF.buildViews();
   const inv = T.profile.reduce((a, p) => a + (p.inv || 0), 0);
-  GF.meta = Object.assign({}, GF.meta, { generated: Date.now(), source: name, rows: GF.data.rows.length, updated: true });
+  GF.meta = Object.assign({}, GF.meta, { generated: Date.now(), source: name, rows: GF.nFilas(GF.data), updated: true });
   GF.rt.fvals = {}; GF.rt.sel = null; GF.rt.msel = null; GF.rt.tsort = {};
-  GF.rt.upd = { before, after: T.rows.length, name, inv, prev, rel: relWarn() };
+  GF.rt.upd = { before, after: GF.nFilas(T), name, inv, prev, rel: relWarn() };
   GF.render();
 }
 /* Tras actualizar, avisa si alguna relaci\u00f3n qued\u00f3 con filas sin correspondencia. */
@@ -1733,7 +1929,7 @@ function updateBanner() {
   if (!u.saved) {
     const sv = el('button', 'gf-btn gf-primary', 'Guardar informe'); sv.onclick = GF.saveReport; acts.appendChild(sv);
     const un = el('button', 'gf-btn', 'Deshacer'); un.title = 'Volver a los datos anteriores';
-    un.onclick = () => { u.prev.snap.forEach(s => { s.t.name = s.name; s.t.raw = s.raw; s.t.rows = s.rows; s.t.profile = s.profile; }); GF.buildViews(); GF.meta = u.prev.meta; GF.rt.fvals = u.prev.fvals; GF.rt.sel = null; GF.rt.msel = null; GF.rt.upd = null; GF.render(); };
+    un.onclick = () => { u.prev.snap.forEach(s => { s.t.name = s.name; s.t.raw = s.raw; s.t.crudo = s.crudo; s.t.alm = s.alm; s.t.profile = s.profile; }); GF.buildViews(); GF.meta = u.prev.meta; GF.rt.fvals = u.prev.fvals; GF.rt.sel = null; GF.rt.msel = null; GF.rt.upd = null; GF.render(); };
     acts.appendChild(un);
   } else {
     const x = el('button', 'gf-btn', 'Cerrar'); x.onclick = () => { GF.rt.upd = null; GF.render(); }; acts.appendChild(x);
@@ -1745,6 +1941,135 @@ function updateBanner() {
    Las tablas viajan por separado y se unen al abrir: el informe no repite en cada fila los datos
    de las tablas de referencia. */
 GF.cidOf = (tid, name) => tid + '\u0001' + name;
+/* Arma las filas pedidas a partir del almacen, para exportar. */
+function filasDe(t, idx) {
+  const n = GF.nFilas(t), out = new Array(n);
+  for (let i = 0; i < n; i++) { const r = new Array(idx.length); for (let k = 0; k < idx.length; k++) r[k] = GF.val(t, i, idx[k]); out[i] = r; }
+  return out;
+}
+
+/* ---------------- leer un CSV en chorro ----------------
+   El camino viejo armaba el texto entero, despues una fila por cada linea y
+   recien despues las columnas: tres copias de los mismos datos, y un texto de
+   JavaScript no puede pasar de 536 millones de caracteres, asi que un archivo
+   de mas de unos 500 MB no se podia abrir.
+   Este lee de a pedazos y va llenando las columnas de originales directamente.
+   No existe nunca el texto completo ni la grilla de filas. */
+/* Una columna arranca con diccionario. Si resulta tener casi tantos valores
+   distintos como filas \u2014un identificador, un importe\u2014 el diccionario no ahorra
+   nada y encima cada celda paga una busqueda que nunca acierta: medido, diez
+   millones de esas busquedas son ocho segundos. Esas columnas se pasan a
+   guardar el texto derecho, sin mapa. */
+function colCruda(cap) { return { cod: new Int32Array(cap), dic: [null], idx: new Map(), plano: null }; }
+const REVISAR_CADA = 65536;
+function aPlano(c, n) {
+  const plano = new Array(n);
+  for (let i = 0; i < n; i++) plano[i] = c.dic[c.cod[i]];
+  c.plano = plano; c.cod = null; c.dic = null; c.idx = null;
+}
+
+GF.leerCSVEnChorro = async function (file, avisar) {
+  const CAP0 = 65536;
+  let cab = null, cols = null, nc = 0, n = 0, cap = 0, sep = null;
+  let campo = '', fila = [], enComillas = false, veniaComilla = false;
+
+  const crecer = () => {
+    const c2 = cap ? cap * 2 : CAP0;
+    for (const c of cols) { if (c.plano) { c.plano.length = c2; continue; } const a = new Int32Array(c2); a.set(c.cod); c.cod = a; }
+    cap = c2;
+  };
+  const ponerFila = () => {
+    if (!cab) {                                   // la primera linea son los titulos
+      cab = fila.map(h => String(h == null ? '' : h).trim());
+      nc = cab.length;
+      cap = CAP0;
+      cols = []; for (let k = 0; k < nc; k++) cols.push(colCruda(cap));
+      return;
+    }
+    if (n >= cap) crecer();
+    for (let k = 0; k < nc; k++) {
+      const c = cols[k], v = k < fila.length ? fila[k] : null;
+      if (c.plano) { c.plano[n] = (v == null || v === '') ? null : v; continue; }
+      if (v == null || v === '') { c.cod[n] = 0; continue; }
+      let q = c.idx.get(v);
+      if (q === undefined) { q = c.dic.length; c.dic.push(v); c.idx.set(v, q); }
+      c.cod[n] = q;
+    }
+    n++;
+    if ((n & (REVISAR_CADA - 1)) === 0) {
+      for (let k = 0; k < nc; k++) { const c = cols[k]; if (!c.plano && c.dic.length > n * 0.5) aPlano(c, n); }
+    }
+  };
+  // Una fila entera vacia no cuenta, igual que en el camino viejo.
+  const cerrarFila = () => {
+    fila.push(campo); campo = '';
+    let algo = false;
+    for (let k = 0; k < fila.length; k++) if (String(fila[k]).trim() !== '') { algo = true; break; }
+    if (algo) ponerFila();
+    fila = [];
+  };
+
+  const empujar = txt => {
+    for (let i = 0; i < txt.length; i++) {
+      const ch = txt[i];
+      if (enComillas) {
+        if (veniaComilla) {
+          veniaComilla = false;
+          if (ch === '"') { campo += '"'; continue; }
+          enComillas = false;                     // la comilla anterior cerraba
+        } else if (ch === '"') { veniaComilla = true; continue; }
+        else { campo += ch; continue; }
+      }
+      if (ch === '"' && campo === '') { enComillas = true; continue; }
+      if (ch === sep) { fila.push(campo); campo = ''; continue; }
+      if (ch === '\n') { cerrarFila(); continue; }
+      if (ch === '\r') { if (txt[i + 1] === '\n') i++; cerrarFila(); continue; }
+      campo += ch;
+    }
+  };
+
+  const leerTodo = async etiqueta => {
+    const lec = file.stream().pipeThrough(new TextDecoderStream(etiqueta)).getReader();
+    let primera = true, raro = false, leidos = 0, ultimo = Date.now();
+    for (;;) {
+      const p = await lec.read();
+      if (p.done) break;
+      let txt = p.value;
+      if (primera) {
+        primera = false;
+        if (txt.charCodeAt(0) === 0xfeff) txt = txt.slice(1);
+        if (etiqueta === 'utf-8' && txt.indexOf('\ufffd') >= 0) { raro = true; try { await lec.cancel(); } catch (e) {} break; }
+        // el separador sale de la primera linea, como siempre
+        const corte = txt.search(/\r|\n/);
+        const linea = corte < 0 ? txt : txt.slice(0, corte);
+        let mejor = 0; sep = ',';
+        [';', ',', '\t', '|'].forEach(c => { const q = linea.split(c).length; if (q > mejor) { mejor = q; sep = c; } });
+      }
+      empujar(txt);
+      leidos += txt.length;
+      if (avisar && Date.now() - ultimo > 150) { ultimo = Date.now(); await avisar(n, leidos); }
+    }
+    return raro;
+  };
+
+  const reiniciar = () => { cab = null; cols = null; nc = 0; n = 0; cap = 0; campo = ''; fila = []; enComillas = false; veniaComilla = false; };
+  const raro = await leerTodo('utf-8');
+  if (raro) { reiniciar(); await leerTodo('windows-1252'); }
+  if (campo !== '' || fila.length) cerrarFila();
+  if (!cab) return { headers: [], crudo: { n: 0, cols: [] } };
+  for (const c of cols) { if (c.plano) { c.plano.length = n; continue; } c.idx = null; c.cod = c.cod.subarray(0, n); }
+  // mismo criterio que cleanHeaders: una columna sin titulo se queda solo si
+  // tiene algun dato, y los titulos repetidos se numeran
+  const keep = [];
+  for (let i = 0; i < nc; i++) if ((cab[i] || '') || cols[i].plano || cols[i].dic.length > 1) keep.push(i);
+  const usados = {};
+  const hs = keep.map((i, j) => {
+    let h = (cab[i] || '').replace(/\s+/g, ' ').trim() || 'Columna ' + (j + 1);
+    if (usados[h]) { let k = 2; while (usados[h + ' (' + k + ')']) k++; h = h + ' (' + k + ')'; }
+    usados[h] = true; return h;
+  });
+  return { headers: hs, crudo: { n, cols: keep.map(i => cols[i]) } };
+};
 GF.reportJSON = function (keep) {
   const M = GF.model;
   const tables = M.tables.map(t => {
@@ -1756,7 +2081,7 @@ GF.reportJSON = function (keep) {
     // ahorra al informe recalcularlo al abrir, que con un millon de filas son
     // mas de tres segundos. Ademas el del editor es mejor, porque conto las
     // celdas invalidas mirando el archivo original, que el informe no lleva.
-    const o = { id: t.id, name: t.name, columns: idx.map(i => ({ name: t.columns[i].name, type: t.columns[i].type })), rows: t.rows.map(r => idx.map(i => r[i])), profile: idx.map(i => t.profile[i] || null) };
+    const o = { id: t.id, name: t.name, columns: idx.map(i => ({ name: t.columns[i].name, type: t.columns[i].type })), rows: filasDe(t, idx), profile: idx.map(i => t.profile[i] || null) };
     if (t.rel) o.rel = { key: t.rel.key, refKey: t.rel.refKey, cols: t.rel.cols ? t.rel.cols.filter(n => idx.some(i => t.columns[i].name === n)) : null };
     return o;
   });
@@ -1832,6 +2157,27 @@ function keyOf(v, type, grain) {
   }
   return String(v);
 }
+const MS_DIA = 86400000;
+/* Agrupar por fecha pedia un new Date y una cadena nueva por cada fila. Como
+   todas las filas de un mismo dia dan la misma clave, se arma una vez por dia:
+   con un millon de filas son unos pocos miles de claves en vez de un millon.
+   Solo aplica a fechas guardadas como numero; cualquier otra cosa pasa derecho. */
+function clavero(type, grain) {
+  if (type !== 'date') return v => keyOf(v, type, grain);
+  const DESDE = 0, HASTA = 40000; // 1970 a 2079, que es donde caen los datos reales
+  const cerca = new Array(HASTA), lejos = new Map();
+  return v => {
+    if (v == null) return NULLK;
+    if (typeof v !== 'number') return keyOf(v, type, grain);
+    const d = Math.floor(v / MS_DIA);
+    if (d >= DESDE && d < HASTA) {
+      let k = cerca[d]; if (k === undefined) k = cerca[d] = keyOf(v, type, grain);
+      return k;
+    }
+    let k = lejos.get(d); if (k === undefined) { k = keyOf(v, type, grain); lejos.set(d, k); }
+    return k;
+  };
+}
 function labelOf(k, type, grain) {
   if (k === NULLK) return '(vac\u00edo)';
   if (k === OTHERK) return 'Otros';
@@ -1862,7 +2208,20 @@ GF.distinctList = function (c) {
   const ck = (GF.data.tid || '') + '|' + c.name + '|' + c.type;
   if (GF.rt.distinctCache[ck]) return GF.rt.distinctCache[ck];
   const m = new Map(), g = listGrain(c);
-  for (const r of GF.data.rows) { const k = keyOf(r[c.ci], c.type, g); m.set(k, (m.get(k) || 0) + 1); }
+  const D = GF.data, nf0 = GF.nFilas(D), ci0 = c.ci;
+  const cod = c.type === 'text' ? GF.codigos(D, ci0) : null;
+  if (cod) {
+    // una pasada contando por codigo: ni una cadena armada, ni una busqueda
+    const cuenta = new Int32Array(cod.dic.length);
+    for (let i = 0; i < nf0; i++) cuenta[cod.cod[i]]++;
+    for (let q = 0; q < cuenta.length; q++) {
+      if (!cuenta[q]) continue;
+      m.set(keyOf(q ? cod.dic[q] : null, 'text', null), cuenta[q]);
+    }
+  } else {
+    const clave = clavero(c.type, g);
+    for (let i = 0; i < nf0; i++) { const k = clave(GF.val(D, i, ci0)); m.set(k, (m.get(k) || 0) + 1); }
+  }
   const keys = [...m.keys()].sort(natCmp(c.type));
   const list = keys.map(k => ({ key: k, label: labelOf(k, c.type, g), count: m.get(k) }));
   GF.rt.distinctCache[ck] = list;
@@ -1870,8 +2229,12 @@ GF.distinctList = function (c) {
 };
 
 /* ---------------- filtros ---------------- */
+/* Desde la 1.15, todo lo que recorre datos trabaja con el NUMERO de fila y no
+   con la fila. Los filtros, las medidas y los graficos ya no reciben un arreglo
+   de valores: reciben un indice y piden las celdas que necesitan. Asi dejan de
+   depender de como esten guardados los datos. */
 function filterPreds() {
-  const preds = [];
+  const preds = [], D = GF.data;
   for (const f of GF.cfg.filters) {
     const c = colOf(f.col); if (!c) continue;
     const v = GF.rt.fvals[f.id]; if (!v) continue;
@@ -1879,10 +2242,18 @@ function filterPreds() {
     if (f.kind === 'range') {
       const a = v.from, b = v.to;
       if (a == null && b == null) continue;
-      preds.push(r => { const x = r[ci]; return x != null && (a == null || x >= a) && (b == null || x <= b); });
+      preds.push(i => { const x = GF.val(D, i, ci); return x != null && (a == null || x >= a) && (b == null || x <= b); });
     } else if (v.set) {
       const s = v.set, t = c.type, g = listGrain(c);
-      preds.push(r => s.has(keyOf(r[ci], t, g)));
+      const cod = t === 'text' ? GF.codigos(D, ci) : null;
+      if (cod) {
+        // se resuelve una vez por valor distinto y despues cada fila es una
+        // consulta a una tabla, sin armar ninguna cadena
+        const ok = new Uint8Array(cod.dic.length);
+        for (let q = 0; q < ok.length; q++) ok[q] = s.has(keyOf(q ? cod.dic[q] : null, 'text', null)) ? 1 : 0;
+        const arr = cod.cod;
+        preds.push(i => ok[arr[i]] === 1);
+      } else { const clave = clavero(t, g); preds.push(i => s.has(clave(GF.val(D, i, ci)))); }
     }
   }
   return preds;
@@ -1898,23 +2269,29 @@ GF.condBroken = function (W) {
   return null;
 };
 GF.condPred = function (W) {
-  const ps = [];
+  const ps = [], D = GF.data;
   for (const q of GF.condOf(W)) {
     const c = colOf(q.col); if (!c) continue;
     const ci = c.ci;
     if (q.kind === 'range') {
       const a = q.from == null ? null : q.from, b = q.to == null ? null : q.to;
       if (a == null && b == null) continue;
-      ps.push(r => { const x = r[ci]; return x != null && (a == null || x >= a) && (b == null || x <= b); });
+      ps.push(i => { const x = GF.val(D, i, ci); return x != null && (a == null || x >= a) && (b == null || x <= b); });
     } else {
       const vals = Array.isArray(q.vals) ? q.vals : [];
       if (!vals.length) continue;
       const set = new Set(vals), g = listGrain(c), t = c.type, no = !!q.not;
-      ps.push(r => { const hit = set.has(keyOf(r[ci], t, g)); return no ? !hit : hit; });
+      const cod = t === 'text' ? GF.codigos(D, ci) : null;
+      if (cod) {
+        const ok = new Uint8Array(cod.dic.length);
+        for (let z = 0; z < ok.length; z++) { const hit = set.has(keyOf(z ? cod.dic[z] : null, 'text', null)); ok[z] = (no ? !hit : hit) ? 1 : 0; }
+        const arr = cod.cod;
+        ps.push(i => ok[arr[i]] === 1);
+      } else { const clave = clavero(t, g); ps.push(i => { const hit = set.has(clave(GF.val(D, i, ci))); return no ? !hit : hit; }); }
     }
   }
   if (!ps.length) return null;
-  return r => { for (const p of ps) if (!p(r)) return false; return true; };
+  return i => { for (const p of ps) if (!p(i)) return false; return true; };
 };
 /* Texto corto para mostrar en la tarjeta: \u00absolo estado: Cerrado\u00bb. */
 GF.condText = function (W) {
@@ -1941,16 +2318,45 @@ function selPred() {
   // La selecci\u00f3n por clic puede tener dos partes: la categor\u00eda (eje) y la serie (leyenda).
   const s = GF.rt.sel; if (!s) return null;
   const ps = [];
-  if (s.keys && s.keys.size) { const c = colOf(s.col); if (c) ps.push(r => s.keys.has(keyOf(r[c.ci], c.type, s.grain))); }
-  if (s.skeys && s.skeys.size) { const c2 = colOf(s.scol); if (c2) ps.push(r => s.skeys.has(keyOf(r[c2.ci], c2.type, s.sgrain))); }
+  const D = GF.data;
+  if (s.keys && s.keys.size) { const c = colOf(s.col); if (c) ps.push(i => s.keys.has(keyOf(GF.val(D, i, c.ci), c.type, s.grain))); }
+  if (s.skeys && s.skeys.size) { const c2 = colOf(s.scol); if (c2) ps.push(i => s.skeys.has(keyOf(GF.val(D, i, c2.ci), c2.type, s.sgrain))); }
   if (!ps.length) return null;
-  return ps.length === 1 ? ps[0] : r => ps[0](r) && ps[1](r);
+  return ps.length === 1 ? ps[0] : i => ps[0](i) && ps[1](i);
 }
-GF.baseRows = function () {
-  const preds = filterPreds(), rows = GF.data.rows;
-  if (!preds.length) return rows;
-  return rows.filter(r => { for (const p of preds) if (!p(r)) return false; return true; });
+/* Los numeros de fila sin filtrar, 0..n-1. Se guarda el ultimo para no volver a
+   armarlo en cada dibujado: los datos no cambian entre uno y otro. */
+let todasCache = null;
+function todasLasFilas(n) {
+  if (!todasCache || todasCache.length !== n) {
+    const a = new Int32Array(n);
+    for (let i = 0; i < n; i++) a[i] = i;
+    todasCache = a;
+  }
+  return todasCache;
+}
+/* Devuelve los NUMEROS de las filas que pasan los filtros, no las filas.
+   Antes armaba un arreglo nuevo con las filas en cada cambio: con un millon de
+   filas, un arreglo de un millon de referencias por cada clic. */
+GF.baseIdx = function () {
+  const D = GF.data, n = GF.nFilas(D), preds = filterPreds();
+  if (!preds.length) return todasLasFilas(n);
+  const a = new Int32Array(n);
+  let k = 0;
+  for (let i = 0; i < n; i++) {
+    let ok = true;
+    for (let j = 0; j < preds.length; j++) if (!preds[j](i)) { ok = false; break; }
+    if (ok) a[k++] = i;
+  }
+  return a.subarray(0, k);
 };
+/* Filtra una lista de numeros de fila con un predicado por indice. */
+function filtrarIdx(idx, pred) {
+  const a = new Int32Array(idx.length);
+  let k = 0;
+  for (let i = 0; i < idx.length; i++) if (pred(idx[i])) a[k++] = idx[i];
+  return a.subarray(0, k);
+}
 function isFilterActive(f) {
   const v = GF.rt.fvals[f.id]; if (!v) return false;
   return f.kind === 'range' ? (v.from != null || v.to != null) : !!v.set;
@@ -2016,7 +2422,9 @@ function compileCalc(c) {
       const col = colOf(tm.col);
       if (!col) { const e = new Error('La columna \u00ab' + tm.col + '\u00bb no est\u00e1 en los datos.'); e.cfg = true; throw e; }
       if (['sum', 'avg', 'min', 'max'].includes(tm.fn) && col.type !== 'number') { const e = new Error('\u00ab' + tm.col + '\u00bb no es num\u00e9rica: us\u00e1 CONTAR o DISTINTOS.'); e.cfg = true; throw e; }
-      return { agg: tm.fn, get: r => r[col.ci], col: col.name };
+      // GF.data se lee al usarlo y no se guarda: este objeto queda en cache y
+      // puede reusarse con otra vista, que tiene sus propios datos.
+      return { agg: tm.fn, get: i => GF.val(GF.data, i, col.ci), col: col.name };
     });
     const r = { calc: c, ast, T, cols: [...new Set(T.map(t => t.col).filter(Boolean))] };
     calcCache.set(key, r); return r;
@@ -2036,9 +2444,10 @@ function evalCalc(n, v) {
     }
   }
 }
-GF.calcTotal = function (c, rows) {
+GF.calcTotal = function (c, idx) {
   const C = compileCalc(c), a = newAcc();
-  for (const r of rows || GF.data.rows) addAcc(a, r, C);
+  const fs = idx || todasLasFilas(GF.nFilas(GF.data));
+  for (let k = 0; k < fs.length; k++) addAcc(a, fs[k], C);
   return accVal(a, C);
 };
 
@@ -2080,14 +2489,16 @@ function measureFn(W) {
     const cs = W.kcols.map(colOf);
     const miss = W.kcols.filter((n, i) => !cs[i]);
     if (miss.length) throw cfgErr('La columna \u00ab' + miss[0] + '\u00bb no est\u00e1 en los datos.');
-    const cis = cs.map(c => c.ci);
-    return r => { let t = 0, any = false; for (const ci of cis) { const v = r[ci]; if (typeof v === 'number') { t += v; any = true; } } return any ? t : null; };
+    const cis = cs.map(c => c.ci), D = GF.data;
+    return i => { let t = 0, any = false; for (const ci of cis) { const v = GF.val(D, i, ci); if (typeof v === 'number') { t += v; any = true; } } return any ? t : null; };
   }
   if (!W.measure || W.measure === '__rows') return () => 1;
-  if (String(W.measure).startsWith('calc:')) return r => r;
-  const c = colOf(W.measure);
+  // en una medida calculada, lo que viaja hasta el acumulador es el numero de
+  // fila: la formula se evalua ahi adentro, pidiendo las celdas que necesita
+  if (String(W.measure).startsWith('calc:')) return i => i;
+  const c = colOf(W.measure), D = GF.data;
   if (!c) throw cfgErr('La columna \u00ab' + W.measure + '\u00bb no est\u00e1 en los datos.');
-  return r => r[c.ci];
+  return i => GF.val(D, i, c.ci);
 }
 function calcOf(W) {
   if (!W.measure || !String(W.measure).startsWith('calc:')) return null;
@@ -2109,10 +2520,24 @@ function globalRank(colName, grain, W) {
   const key = [GF.data.tid || '', colName, grain, W.measure, typeof agg === 'object' ? (agg.calc.formula) : agg].join('|');
   if (GF.rt.rankCache[key]) return GF.rt.rankCache[key];
   const m = measureFn(W), map = new Map();
-  for (const r of GF.data.rows) {
-    const k = keyOf(r[c.ci], c.type, grain);
-    let a = map.get(k); if (!a) { a = newAcc(); map.set(k, a); }
-    addAcc(a, m(r), agg);
+  const D = GF.data, nR = GF.nFilas(D), ciR = c.ci;
+  const codR = c.type === 'text' ? GF.codigos(D, ciR) : null;
+  if (codR) {
+    // un acumulador por codigo: ni una cadena armada en todo el recorrido
+    const accs = new Array(codR.dic.length), arr = codR.cod;
+    for (let i = 0; i < nR; i++) {
+      const q = arr[i];
+      let a = accs[q]; if (!a) a = accs[q] = newAcc();
+      addAcc(a, m(i), agg);
+    }
+    for (let q = 0; q < accs.length; q++) if (accs[q]) map.set(keyOf(q ? codR.dic[q] : null, 'text', null), accs[q]);
+  } else {
+    const clave = clavero(c.type, grain);
+    for (let i = 0; i < nR; i++) {
+      const k = clave(GF.val(D, i, ciR));
+      let a = map.get(k); if (!a) { a = newAcc(); map.set(k, a); }
+      addAcc(a, m(i), agg);
+    }
   }
   const keys = [...map.keys()];
   if (c.type === 'text') keys.sort((a, b) => ((accVal(map.get(b), agg) || 0) - (accVal(map.get(a), agg) || 0)) || natCmp('text')(a, b));
@@ -2137,7 +2562,7 @@ function foldTop(W, keys, map, withSub) {
   map.set(OTHERK, e); keep.push(OTHERK);
   return keep;
 }
-function computeMeasures(W, rows) {
+function computeMeasures(W, idx) {
   const ms = W.measures.map((m, i) => {
     const cs = (m.cols || []).map(colOf).filter(Boolean);
     const label = m.label || cs.map(c => colLabel(c.name)).join(' + ') || 'Medida ' + (i + 1);
@@ -2148,10 +2573,12 @@ function computeMeasures(W, rows) {
   const d = !pie && W.dim ? colOf(W.dim) : null;
   if (!pie && W.dim && !d) throw cfgErr('La columna \u00ab' + W.dim + '\u00bb no est\u00e1 en los datos.');
   const dg = d && d.type === 'date' ? (W.grain || 'mes') : null;
-  const getv = (r, cis) => { let t = 0, any = false; for (const ci of cis) { const v = r[ci]; if (typeof v === 'number') { t += v; any = true; } } return any ? t : null; };
+  const D = GF.data;
+  const getv = (i, cis) => { let t = 0, any = false; for (const ci of cis) { const v = GF.val(D, i, ci); if (typeof v === 'number') { t += v; any = true; } } return any ? t : null; };
   const map = new Map(), tot = newAcc();
-  for (const r of rows) {
-    const k = d ? keyOf(r[d.ci], d.type, dg) : '__all__';
+  for (let z = 0; z < idx.length; z++) {
+    const r = idx[z];
+    const k = d ? keyOf(GF.val(D, r, d.ci), d.type, dg) : '__all__';
     let e = map.get(k); if (!e) { e = { acc: newAcc(), sub: new Map() }; map.set(k, e); }
     for (const m of ms) {
       const v = getv(r, m.cis);
@@ -2177,8 +2604,8 @@ function computeMeasures(W, rows) {
   return { d, dg, s: null, agg: 'sum', keys, labels, series, map, tot, colorIdx: null, multi: true, measures: true };
 }
 
-function computeSeries(W, rows) {
-  if (isMulti(W)) return computeMeasures(W, rows);
+function computeSeries(W, idx) {
+  if (isMulti(W)) return computeMeasures(W, idx);
   const agg = aggOf(W);
   const d = W.dim ? colOf(W.dim) : null;
   if (W.dim && !d) throw cfgErr('La columna \u00ab' + W.dim + '\u00bb no est\u00e1 en los datos.');
@@ -2189,18 +2616,34 @@ function computeSeries(W, rows) {
   const m = measureFn(W);
   const sR = s ? globalRank(W.series, sg, W) : null;
   const dR = (W.type === 'pie' && d) ? globalRank(W.dim, dg, W) : null;
-  const map = new Map(), tot = newAcc();
-  for (const r of rows) {
+  const map = new Map(), tot = newAcc(), D = GF.data;
+  // Con una dimension de texto se agrupa por codigo y las claves se arman al
+  // final, una por valor distinto, en vez de una por fila.
+  const codD = (d && d.type === 'text' && !s && !dR) ? GF.codigos(D, d.ci) : null;
+  if (codD) {
+    const accs = new Array(codD.dic.length), arr = codD.cod;
+    for (let z = 0; z < idx.length; z++) {
+      const r = idx[z], v = m(r), q = arr[r];
+      let a = accs[q]; if (!a) a = accs[q] = newAcc();
+      addAcc(a, v, agg); addAcc(tot, v, agg);
+    }
+    for (let q = 0; q < accs.length; q++) if (accs[q]) map.set(keyOf(q ? codD.dic[q] : null, 'text', null), { acc: accs[q], sub: null });
+  } else {
+  const claveD = d ? clavero(d.type, dg) : null;
+  const claveS = s ? clavero(s.type, sg) : null;
+  for (let z = 0; z < idx.length; z++) {
+    const r = idx[z];
     const v = m(r);
-    let k = d ? keyOf(r[d.ci], d.type, dg) : '__all__';
+    let k = d ? claveD(GF.val(D, r, d.ci)) : '__all__';
     if (dR && !dR.keep.has(k)) k = OTHERK;
     let e = map.get(k); if (!e) { e = { acc: newAcc(), sub: s ? new Map() : null }; map.set(k, e); }
     addAcc(e.acc, v, agg); addAcc(tot, v, agg);
     if (s) {
-      let sk = keyOf(r[s.ci], s.type, sg); if (!sR.keep.has(sk)) sk = OTHERK;
+      let sk = claveS(GF.val(D, r, s.ci)); if (!sR.keep.has(sk)) sk = OTHERK;
       let a = e.sub.get(sk); if (!a) { a = newAcc(); e.sub.set(sk, a); }
       addAcc(a, v, agg);
     }
+  }
   }
   let keys = [...map.keys()];
   const natural = d && d.type !== 'text';
@@ -2537,17 +2980,18 @@ function toggleMeasure(W, idx) {
 GF.toggleMeasure = toggleMeasure;
 const totalCache = {};
 function isTotalOf(cols, parts) {
-  const key = sig(cols) + '|' + parts.map(sig).join('|') + '|' + GF.data.rows.length;
+  const key = sig(cols) + '|' + parts.map(sig).join('|') + '|' + GF.nFilas(GF.data);
   if (key in totalCache) return totalCache[key];
   const ci = cols.map(n => colOf(n)), pci = parts.map(p => p.map(n => colOf(n)));
   if (ci.some(c => !c) || pci.some(p => p.some(c => !c))) return (totalCache[key] = false);
   // No es \u00abtotal\u00bb si la columna ya es una de las partes.
   const partSet = new Set([].concat(...parts)); if (cols.every(c => partSet.has(c))) return (totalCache[key] = false);
   let n = 0, ok = 0;
-  for (const r of GF.data.rows) {
-    let t = 0, any = false; for (const c of ci) { const v = r[c.ci]; if (typeof v === 'number') { t += v; any = true; } }
+  const Dt = GF.data, nTot = GF.nFilas(Dt);
+  for (let i = 0; i < nTot; i++) {
+    let t = 0, any = false; for (const c of ci) { const v = GF.val(Dt, i, c.ci); if (typeof v === 'number') { t += v; any = true; } }
     if (!any) continue;
-    let s2 = 0; for (const p of pci) for (const c of p) { const v = r[c.ci]; if (typeof v === 'number') s2 += v; }
+    let s2 = 0; for (const p of pci) for (const c of p) { const v = GF.val(Dt, i, c.ci); if (typeof v === 'number') s2 += v; }
     n++; if (Math.abs(t - s2) <= Math.max(1e-6, Math.abs(t) * 1e-9)) ok++;
   }
   return (totalCache[key] = n > 0 && ok / n >= 0.98);
@@ -2604,11 +3048,11 @@ function renderKpi(W, body, rows) {
     return;
   }
   const m = measureFn(W), agg = aggOf(W), a = newAcc();
-  for (const r of rows) addAcc(a, m(r), agg);
+  for (let z = 0; z < rows.length; z++) addAcc(a, m(rows[z]), agg);
   const v = accVal(a, agg);
   const cond = W.condTag === false ? '' : GF.condText(W);
   const note = W.$focus ? 'Solo: ' + W.$focus : (cond || W.note || '');
-  const total = GF.data.rows.length, shown = rows.length;
+  const total = GF.nFilas(GF.data), shown = rows.length;
   const sub = shown < total && (!W.measure || W.measure === '__rows') ? nf(0).format(shown) + ' de ' + nf(0).format(total) + ' registros' : '';
   let txt = fmtVal(v, W), full = txt;
   body.innerHTML = '<div class="gf-kpi"><div class="gf-kpi-v" title="' + esc(full) + '">' + esc(txt) + '</div>' + (note ? '<div class="gf-kpi-l">' + esc(note) + '</div>' : '') + (sub ? '<div class="gf-kpi-s">' + esc(sub) + '</div>' : '') + '</div>';
@@ -2665,9 +3109,10 @@ function renderTable(W, body, rows) {
   if (ts) {
     const c = colOf(ts.col);
     if (c) {
-      const dir = ts.dir;
-      list = rows.slice().sort((a, b) => {
-        const x = a[c.ci], y = b[c.ci];
+      const dir = ts.dir, ciS = c.ci;
+      // ordenar numeros de fila, pidiendo la celda de cada uno
+      list = Array.prototype.slice.call(rows).sort((a, b) => {
+        const x = GF.val(D, a, ciS), y = GF.val(D, b, ciS);
         if (x == null) return 1; if (y == null) return -1;
         if (c.type === 'text') return dir * String(x).localeCompare(String(y), 'es', { numeric: true });
         return dir * (x - y);
@@ -2684,7 +3129,7 @@ function renderTable(W, body, rows) {
   const n = Math.min(list.length, LIM);
   for (let i = 0; i < n; i++) {
     const r = list[i]; h += '<tr>';
-    cols.forEach(c => { h += '<td' + (c.type !== 'text' ? ' class="n"' : '') + '>' + esc(fmtCell(r[c.ci], c.type, isMonthly(c), c.name)) + '</td>'; });
+    cols.forEach(c => { h += '<td' + (c.type !== 'text' ? ' class="n"' : '') + '>' + esc(fmtCell(GF.val(D, r, c.ci), c.type, isMonthly(c), c.name)) + '</td>'; });
     h += '</tr>';
   }
   h += '</tbody></table>';
@@ -2838,8 +3283,8 @@ function cardMenu(W, anchor) {
 }
 
 function currentRowsFor(W) {
-  const base = GF.baseRows(); const sp = selPred();
-  return GF.rt.sel && GF.rt.sel.wid !== W.id && sp ? base.filter(sp) : base;
+  const base = GF.baseIdx(); const sp = selPred();
+  return GF.rt.sel && GF.rt.sel.wid !== W.id && sp ? filtrarIdx(base, sp) : base;
 }
 function showData(W) {
   const R = computeSeries(W, currentRowsFor(W));
@@ -2900,9 +3345,10 @@ function downloadCSV(W) {
     const D = GF.data;
     const cols = W.cols && W.cols.length ? W.cols.map(colOf).filter(Boolean) : D.columns.map((c, i) => ({ ci: i, type: c.type, name: c.name }));
     lines.push(cols.map(c => csvCell(colLabel(c.name))).join(';'));
-    rows.forEach(r => lines.push(cols.map(c => csvCell(r[c.ci], c.type)).join(';')));
+    for (let z = 0; z < rows.length; z++) { const i = rows[z]; lines.push(cols.map(c => csvCell(GF.val(D, i, c.ci), c.type)).join(';')); }
   } else if (W.type === 'kpi') {
-    const m = measureFn(W), agg = aggOf(W), a = newAcc(); rows.forEach(r => addAcc(a, m(r), agg));
+    const m = measureFn(W), agg = aggOf(W), a = newAcc();
+    for (let z = 0; z < rows.length; z++) addAcc(a, m(rows[z]), agg);
     lines.push(csvCell(measureLabel(W))); lines.push(csvCell(accVal(a, agg)));
   } else {
     const R = computeSeries(W, rows);
@@ -3046,8 +3492,8 @@ function renderFilters(bar) {
   const right = el('div', 'gf-fright');
   const anyActive = GF.cfg.filters.some(isFilterActive) || !!GF.rt.sel || !!GF.rt.msel;
   if (D) {
-    const n = GF.rt.baseCount != null ? GF.rt.baseCount : D.rows.length;
-    right.appendChild(el('span', 'gf-count', anyActive ? nf(0).format(n) + ' de ' + nf(0).format(D.rows.length) + ' registros' : nf(0).format(D.rows.length) + ' registros'));
+    const n = GF.rt.baseCount != null ? GF.rt.baseCount : GF.nFilas(D);
+    right.appendChild(el('span', 'gf-count', anyActive ? nf(0).format(n) + ' de ' + nf(0).format(GF.nFilas(D)) + ' registros' : nf(0).format(GF.nFilas(D)) + ' registros'));
   }
   if (anyActive) {
     const b = el('button', 'gf-link', 'Limpiar filtros'); b.onclick = GF.clearFilters; right.appendChild(b);
@@ -3280,7 +3726,7 @@ function refreshInner() {
   const cache = {};
   const rowsOf = tid => {
     const k = tid || '';
-    if (!cache[k]) cache[k] = withView(tid, () => { const b = GF.baseRows(); const sp = selPred(); return { base: b, sel: sp ? b.filter(sp) : b }; });
+    if (!cache[k]) cache[k] = withView(tid, () => { const b = GF.baseIdx(); const sp = selPred(); return { base: b, sel: sp ? filtrarIdx(b, sp) : b }; });
     return cache[k];
   };
   const b0 = rowsOf(null);
@@ -3291,7 +3737,7 @@ function refreshInner() {
     const b = rowsOf(GF.hasTable(W0.table) ? W0.table : null);
     const base = GF.rt.sel && GF.rt.sel.wid !== W0.id ? b.sel : b.base;
     const p = GF.condPred(W0);
-    return p ? base.filter(p) : base;
+    return p ? filtrarIdx(base, p) : base;
   };
   GF.ensureLayout();
   // El orden del documento sigue la posici\u00f3n (arriba \u2192 abajo, izquierda \u2192 derecha): sirve para el teclado y el celular.
@@ -3843,8 +4289,14 @@ function projectObj() {
 // Valores crudos de una tabla (sin las columnas unidas de otras tablas)
 function tableRaw(t) {
   const n = t.columns.length;
-  if (t.raw) return t.raw.map(r => r.slice(0, n));
-  return t.rows.map(r => r.slice(0, n).map((v, i) => t.columns[i].type === 'date' && v != null ? { d: v } : v));
+  if (GF.hayCrudo(t)) {
+    const nF = GF.nCrudo(t), out = new Array(nF);
+    for (let k = 0; k < nF; k++) { const r = new Array(n); for (let i = 0; i < n; i++) r[i] = GF.crudo(t, k, i); out[k] = r; }
+    return out;
+  }
+  const nF = GF.nFilas(t), out = new Array(nF);
+  for (let k = 0; k < nF; k++) { const r = new Array(n); for (let i = 0; i < n; i++) { const v = GF.val(t, k, i); r[i] = t.columns[i].type === 'date' && v != null ? { d: v } : v; } out[k] = r; }
+  return out;
 }
 async function writeProject(h) {
   const w = await h.createWritable();
@@ -4086,7 +4538,7 @@ function renderData() {
       card.onclick = () => { S.tsel = t.id; renderData(); };
       const n = el('div', 'ed-tbl-n', esc(t.name) + (t.id === GF.model.mainId ? ' <span class="ed-badge main">Principal</span>' : ''));
       card.appendChild(n);
-      card.appendChild(el('div', 'ed-meta', nf(0).format(t.rows.length) + ' filas \u00b7 ' + t.columns.length + ' columnas'));
+      card.appendChild(el('div', 'ed-meta', nf(0).format(GF.nFilas(t)) + ' filas \u00b7 ' + t.columns.length + ' columnas'));
       if (t.rel) {
         const q = GF.relQuality(GF.mainTable(), t, t.rel.key, t.rel.refKey) || { pct: 0 };
         const good = q.pct >= 95 && !q.dupKeys;
@@ -4114,9 +4566,9 @@ function renderData() {
 
   sec.innerHTML = '<div class="ed-h">' + (multi ? 'Tabla ' + esc(T.name) : 'Datos<button class="gf-icon ed-collapse" title="Ocultar el panel (Ctrl + \\)" aria-label="Ocultar el panel de datos">' + I.chevL + '</button>') + '</div>'
     + (multi ? '' : '<div class="ed-file">' + esc(D.name || 'Datos') + '</div>')
-    + '<div class="ed-meta">' + nf(0).format(T.rows.length) + ' filas \u00b7 ' + T.columns.length + ' columnas</div>';
+    + '<div class="ed-meta">' + nf(0).format(GF.nFilas(T)) + ' filas \u00b7 ' + T.columns.length + ' columnas</div>';
   const q = el('div', 'ed-q');
-  const cells = T.rows.length * T.columns.length || 1;
+  const cells = GF.nFilas(T) * T.columns.length || 1;
   const nulls = T.profile.reduce((a, p) => a + p.nulls, 0);
   const inv = T.profile.reduce((a, p) => a + p.inv, 0);
   const invCols = T.profile.filter(p => p.inv > 0).length;
@@ -4136,11 +4588,14 @@ function renderData() {
   sec.appendChild(bu);
   if (known && S.src.at) sec.appendChild(el('div', 'ed-upd-at', 'Le\u00eddo el ' + new Date(S.src.at).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) + ' a las ' + new Date(S.src.at).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false })));
   const acts = el('div', 'ed-actions-row');
+  const bv = el('button', 'gf-btn', I.doc + '<span>Ver datos</span>');
+  bv.title = 'Mostrar el archivo tal como se carg\u00f3, sin filtros';
+  bv.onclick = () => previewDialog(T);
   const be = el('button', 'gf-btn', I.pencil + '<span>Editar</span>'); be.onclick = () => openManual(true);
-  if (T.rows.length > 3000 || !T.raw || multi) { be.disabled = true; be.title = !T.raw ? 'No disponible' : multi ? 'No disponible con varias tablas' : 'Disponible hasta 3.000 filas'; }
+  if (GF.nFilas(T) > 3000 || !GF.hayCrudo(T) || multi) { be.disabled = true; be.title = !GF.hayCrudo(T) ? 'No disponible' : multi ? 'No disponible con varias tablas' : 'Disponible hasta 3.000 filas'; }
   const br = el('button', 'gf-btn', I.open + '<span>Reemplazar</span>'); br.title = 'Cargar otro archivo con las mismas columnas y mantener el tablero'; br.onclick = () => pickFile();
   if (multi) { br.disabled = true; br.title = 'Con varias tablas, us\u00e1 \u00abActualizar datos\u00bb'; }
-  acts.appendChild(be); acts.appendChild(br);
+  acts.appendChild(bv); acts.appendChild(be); acts.appendChild(br);
   sec.appendChild(acts);
   if (!multi) {
     const bt = el('button', 'gf-btn ed-addtbl', I.plus + '<span>Relacionar otra tabla</span>');
@@ -4166,7 +4621,7 @@ function renderData() {
     const s = el('select'); s.setAttribute('aria-label', 'Tipo de ' + c.name);
     ['text', 'number', 'date'].forEach(t => { const o = el('option'); o.value = t; o.textContent = TYPE_LABEL[t]; if (t === c.type) o.selected = true; s.appendChild(o); });
     s.onchange = () => changeType(T, i, s.value);
-    if (!T.raw) s.disabled = true;
+    if (!GF.hayCrudo(T)) s.disabled = true;
     top.appendChild(s);
     it.appendChild(top);
     const st = el('div', 'ed-col-s');
@@ -4552,17 +5007,19 @@ function pageWeight(p) {
 }
 
 function countDups() {
-  const D = GF.data; if (D.rows.length > 300000) return 0;
+  const D = GF.data; if (GF.nFilas(D) > 300000) return 0;
   const seen = new Set(); let d = 0;
-  for (const r of D.rows) { const k = JSON.stringify(r); if (seen.has(k)) d++; else seen.add(k); }
+  const nDup = GF.nFilas(D);
+  for (let i = 0; i < nDup; i++) { const k = JSON.stringify(GF.fila(D, i)); if (seen.has(k)) d++; else seen.add(k); }
   return d;
 }
 function showInvalid(D, ci) {
   const c = D.columns[ci];
   const ex = [];
-  for (let r = 0; r < D.rows.length && ex.length < 100; r++) {
-    const rv = D.raw[r][ci];
-    if (D.rows[r][ci] == null && rv != null && !(typeof rv === 'string' && rv.trim() === '')) ex.push([r + 2, rv && typeof rv === 'object' ? GF.fmtDate(rv.d) : String(rv)]);
+  const nInv = GF.nFilas(D);
+  for (let r = 0; r < nInv && ex.length < 100; r++) {
+    const rv = GF.crudo(D, r, ci);
+    if (GF.val(D, r, ci) == null && rv != null && !(typeof rv === 'string' && rv.trim() === '')) ex.push([r + 2, rv && typeof rv === 'object' ? GF.fmtDate(rv.d) : String(rv)]);
   }
   let h = '<p class="ed-hint" style="margin-top:0">Valores de \u00ab' + esc(c.name) + '\u00bb que no se pudieron leer como <b>' + TYPE_LABEL[c.type].toLowerCase() + '</b>. En los gr\u00e1ficos cuentan como vac\u00edos. La fila corresponde a la numeraci\u00f3n de la planilla (asumiendo encabezado en la fila 1).</p>';
   h += '<div class="gf-tbox gf-tbox-modal"><table class="gf-table"><thead><tr><th class="n">Fila</th><th>Valor original</th></tr></thead><tbody>';
@@ -4570,6 +5027,66 @@ function showInvalid(D, ci) {
   h += '</tbody></table></div>';
   if (D.profile[ci].inv > ex.length) h += '<p class="ed-note">Se muestran los primeros ' + ex.length + ' de ' + nf(0).format(D.profile[ci].inv) + '.</p>';
   GF.modal('Valores inv\u00e1lidos', h, [{ label: 'Cerrar' }]);
+}
+/* Vista previa de los datos: siempre el archivo tal como se subio, sin filtros
+   ni selecciones, para entender rapido que se cargo. No es un objeto del
+   tablero ni viaja en el informe. Dibuja solo las filas que entran en pantalla
+   y las repone al hacer scroll, asi que da igual que la tabla tenga millones. */
+const PREV_TOPE = 100000, PREV_ALTO = 29, PREV_EXTRA = 12;
+function textoCrudo(v) {
+  if (v == null) return '';
+  if (typeof v === 'object') return GF.fmtDate(v.d);
+  if (typeof v === 'number') return String(v).replace('.', ',');
+  return String(v);
+}
+function previewDialog(T) {
+  const total = GF.nFilas(T), n = Math.min(total, PREV_TOPE);
+  const cols = T.columns, nc = cols.length;
+  const crudo = GF.hayCrudo(T);
+  const valor = crudo ? (i, ci) => textoCrudo(GF.crudo(T, i, ci)) : (i, ci) => {
+    const v = GF.val(T, i, ci);
+    return v == null ? '' : cols[ci].type === 'date' ? GF.fmtDate(v) : String(v);
+  };
+  const box = el('div', 'ed-prev');
+  box.appendChild(el('p', 'ed-hint', n < total
+    ? 'Primeras ' + nf(0).format(n) + ' filas de ' + nf(0).format(total) + ', tal como se leyeron del archivo. No es un recorte de los filtros del tablero: es el archivo entero, desde el principio. La fila corresponde a la numeraci\u00f3n de la planilla.'
+    : 'Las ' + nf(0).format(total) + ' filas del archivo, tal como se leyeron. La fila corresponde a la numeraci\u00f3n de la planilla.'));
+  if (!crudo) box.appendChild(el('p', 'ed-note', 'De este archivo no se guardaron los valores originales, as\u00ed que se muestran ya interpretados por Galgo.'));
+
+  const wrap = el('div', 'ed-prev-wrap');
+  const tabla = el('table', 'gf-table ed-prev-t');
+  tabla.innerHTML = '<thead><tr><th class="n">Fila</th>' + cols.map(c => '<th>' + esc(c.name) + '</th>').join('') + '</tr></thead>';
+  const cuerpo = el('tbody');
+  tabla.appendChild(cuerpo);
+  wrap.appendChild(tabla);
+  box.appendChild(wrap);
+
+  let desde = -1;
+  const pintar = () => {
+    const alto = wrap.clientHeight || 400;
+    let a = Math.max(0, Math.floor(wrap.scrollTop / PREV_ALTO) - PREV_EXTRA);
+    const cuantas = Math.ceil(alto / PREV_ALTO) + PREV_EXTRA * 2;
+    const b = Math.min(n, a + cuantas);
+    if (a === desde) return;
+    desde = a;
+    // dos filas vacias hacen de relleno arriba y abajo: la barra de scroll
+    // queda del largo que corresponde sin dibujar las filas que no se ven
+    const hueco = h => h > 0 ? '<tr class="ed-prev-gap" style="height:' + h + 'px"><td colspan="' + (nc + 1) + '"></td></tr>' : '';
+    let s = hueco(a * PREV_ALTO);
+    for (let i = a; i < b; i++) {
+      // numerada como la planilla (encabezado en la fila 1), igual que el
+      // cartel de valores invalidos, para poder ir de uno al otro
+      s += '<tr><td class="n ed-prev-i">' + nf(0).format(i + 2) + '</td>';
+      for (let ci = 0; ci < nc; ci++) s += '<td>' + esc(valor(i, ci)) + '</td>';
+      s += '</tr>';
+    }
+    s += hueco((n - b) * PREV_ALTO);
+    cuerpo.innerHTML = s;
+  };
+  wrap.addEventListener('scroll', pintar);
+  const dlg = GF.modal('Vista previa de \u00ab' + (T.name || 'los datos') + '\u00bb', box, [{ label: 'Cerrar' }], { wide: true });
+  dlg.el.classList.add('gf-modal-prev');
+  pintar();
 }
 function changeType(T, ci, t) {
   const c = T.columns[ci];
@@ -4607,8 +5124,13 @@ function readDataFile(file, cb) {
   const fail = e => { console.error(e); GF.toast('No se pudo leer el archivo: ' + (e.message || e), 'warn'); };
   const go = async () => {
     if (ext === 'csv' || ext === 'txt' || ext === 'tsv') {
-      const r = parseCSV(decodeText(await file.arrayBuffer()));
-      return cb({ name, headers: r.headers, raw: r.raw });
+      // en chorro y directo a columnas: ni el texto entero ni la grilla de filas
+      const grande = file.size > 20e6;
+      if (grande) GF.toast('Leyendo el archivo\u2026');
+      const r = await GF.leerCSVEnChorro(file, grande ? async (filas) => {
+        GF.toast(nf(0).format(filas) + ' filas\u2026');
+      } : null);
+      return cb({ name, headers: r.headers, raw: r.crudo });
     }
     const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellNF: true, cellDates: false, cellText: false });
     const sheets = wb.SheetNames.filter(n => wb.Sheets[n] && wb.Sheets[n]['!ref']);
@@ -4638,7 +5160,7 @@ function pickDataFile(cb) {
 function addTableFlow() {
   pickDataFile(d => {
     const t = GF.mkTable(d.name, d.headers, d.raw);
-    if (!t.rows.length) { GF.toast('No se encontraron filas con datos', 'warn'); return; }
+    if (!GF.nFilas(t)) { GF.toast('No se encontraron filas con datos', 'warn'); return; }
     const ya = GF.tables().find(x => x.name === d.name);
     if (ya) {
       GF.modal('Esa tabla ya est\u00e1 cargada', '<p class="ed-hint" style="margin-top:0">Ya hay una tabla llamada <b>' + esc(d.name) + '</b> en el modelo. Si lo que quer\u00e9s es traer datos nuevos, us\u00e1 <b>Actualizar datos</b> sobre esa tabla.</p>', [
@@ -4726,7 +5248,7 @@ function relDialog(t, isNew) {
 }
 /* Actualiza una tabla de referencia con un archivo nuevo, manteniendo la relaci\u00f3n. */
 function applyRef(t, name, headers, raw, opts) {
-  const before = t.rows.length;
+  const before = GF.nFilas(t);
   const key = t.rel ? t.rel.refKey : null;
   if (key && !headers.includes(key)) {
     GF.modal('El archivo no sirve para esta tabla', '<p class="ed-hint" style="margin-top:0">\u00ab' + esc(name) + '\u00bb no tiene la columna <b>' + esc(key) + '</b>, que es la que une \u00ab' + esc(t.name) + '\u00bb con \u00ab' + esc(GF.mainTable().name) + '\u00bb.</p><p class="ed-hint">Eleg\u00ed un archivo con esa columna, o edit\u00e1 la relaci\u00f3n despu\u00e9s de cargarlo.</p>', [{ label: 'Entendido', primary: true }]);
@@ -4738,8 +5260,8 @@ function applyRef(t, name, headers, raw, opts) {
   GF.rt.fvals = {}; GF.rt.sel = null; GF.rt.tsort = {};
   dirty(); S.tsel = t.id; renderAll();
   const q = GF.relQuality(GF.mainTable(), t, t.rel ? t.rel.key : null, key);
-  const dif = t.rows.length - before;
-  GF.toast('\u00ab' + t.name + '\u00bb: ' + nf(0).format(t.rows.length) + ' filas' + (dif ? ' (' + (dif > 0 ? '+' : '') + nf(0).format(dif) + ')' : '') + (q ? ' \u00b7 ' + nf(1).format(q.pct) + ' % coincide' : ''), q && q.pct < 60 ? 'warn' : null);
+  const dif = GF.nFilas(t) - before;
+  GF.toast('\u00ab' + t.name + '\u00bb: ' + nf(0).format(GF.nFilas(t)) + ' filas' + (dif ? ' (' + (dif > 0 ? '+' : '') + nf(0).format(dif) + ')' : '') + (q ? ' \u00b7 ' + nf(1).format(q.pct) + ' % coincide' : ''), q && q.pct < 60 ? 'warn' : null);
   if (lost.length) GF.toast('Faltan columnas que usaba el tablero: ' + lost.map(esc).join(', '), 'warn');
 }
 /* Diagrama del modelo: las tablas con sus columnas, la clave resaltada y los vinculos curvos. */
@@ -4756,7 +5278,7 @@ function modelDialog() {
     const d = el('div', 'ed-mnode' + (isMain ? ' main' : ''));
     const h = el('div', 'ed-mn-h');
     h.appendChild(el('span', 'ed-mn-t', esc(t.name)));
-    h.appendChild(el('span', 'ed-mn-c', (isMain ? 'Principal \u00b7 ' : '') + nf(0).format(t.rows.length)));
+    h.appendChild(el('span', 'ed-mn-c', (isMain ? 'Principal \u00b7 ' : '') + nf(0).format(GF.nFilas(t))));
     d.appendChild(h);
     const body = el('div', 'ed-mn-b');
     t.columns.slice(0, MAXC).forEach(c => {
@@ -4879,15 +5401,20 @@ async function openFile(file, handle, o) {
   const name = file.name, ext = (name.split('.').pop() || '').toLowerCase();
   const upd = !!(o && o.update && GF.data);
   const refT = upd && o.tid && GF.model && o.tid !== GF.model.mainId ? GF.tableById(o.tid) : null;
-  const ao = { src: refT ? null : (handle || null), update: upd, refT, before: upd ? (refT || GF.data).rows.length : 0 };
+  const ao = { src: refT ? null : (handle || null), update: upd, refT, before: upd ? GF.nFilas(refT || GF.data) : 0 };
   try {
     if (upd && (ext === 'json' || ext === 'html' || ext === 'htm')) { GF.toast('Para actualizar los datos, eleg\u00ed un Excel o CSV', 'warn'); return; }
     if (ext === 'json') return loadProject(await file.text(), handle && handle.kind === 'file' ? handle : null);
     if (ext === 'html' || ext === 'htm') return loadFromReport(await file.text(), name);
     if (ext === 'csv' || ext === 'txt' || ext === 'tsv') {
-      const t = decodeText(await file.arrayBuffer());
-      const { headers, raw } = parseCSV(t);
-      return applyData(name, headers, raw, ao);
+      // En chorro y directo a columnas, igual que al agregar una tabla: asi no
+      // hay que tener el texto entero en memoria y no hay tope de tamanio.
+      const grande = file.size > 20e6;
+      if (grande) GF.toast('Leyendo el archivo\u2026');
+      const r = await GF.leerCSVEnChorro(file, grande ? async (filas) => {
+        GF.toast(nf(0).format(filas) + ' filas\u2026');
+      } : null);
+      return applyData(name, r.headers, r.crudo, ao);
     }
     const buf = await file.arrayBuffer();
     const wb = XLSX.read(buf, { type: 'array', cellNF: true, cellDates: false, cellText: false });
@@ -4916,7 +5443,7 @@ function plural(n, a, b) { return nf(0).format(n) + ' ' + (n === 1 ? a : b); }
 // La lectura de CSV y Excel vive en el motor (GF.io): la usa tambi\u00e9n el informe para actualizar sus datos.
 const decodeText = GF.io.decodeText, parseCSV = GF.io.parseCSV, sheetToRaw = GF.io.sheetToRaw, cleanHeaders = GF.io.cleanHeaders;
 function applyData(name, headers, raw, opts) {
-  if (!headers.length || !raw.length) { GF.toast('No se encontraron filas con datos', 'warn'); return; }
+  if (!headers.length || !GF.nCrudas(raw)) { GF.toast('No se encontraron filas con datos', 'warn'); return; }
   if (opts && opts.refT) return applyRef(opts.refT, name, headers, raw, opts);
   const prev = GF.data;
   const types = {};
@@ -4946,11 +5473,11 @@ function applyData(name, headers, raw, opts) {
   renderAll();
   if (had) {
     const verb = opts && opts.update ? 'Datos actualizados' : 'Datos reemplazados';
-    const cnt = opts && opts.update ? ': ' + plural(raw.length, 'fila', 'filas') + ' (antes ' + nf(0).format(opts.before) + ')' : '';
+    const cnt = opts && opts.update ? ': ' + plural(GF.nCrudas(raw), 'fila', 'filas') + ' (antes ' + nf(0).format(opts.before) + ')' : '';
     GF.toast(missing.length ? verb + '. Faltan columnas: ' + missing.join(', ') : verb + cnt + '. Se mantuvo el tablero.', missing.length ? 'warn' : null);
   }
   histReset();
-  const cells = raw.length * headers.length;
+  const cells = GF.nCrudas(raw) * headers.length;
   // Arriba del limite del informe ya queda el aviso fijo en el panel, que dice algo
   // mas preciso: no es que el informe \u00abva a pesar bastante\u00bb, es que no se va a poder
   // abrir. Los dos juntos se contradicen, asi que este queda para el medio: archivo
@@ -5062,7 +5589,7 @@ function normCfg(c) {
 function cols(type) { const D = GF.data; return D.columns.map((c, i) => ({ name: c.name, type: c.type, ci: i, p: D.profile[i] })).filter(c => !type || c.type === type); }
 function goodDims() {
   const score = d => d >= 4 && d <= 15 ? 0 : d >= 3 && d <= 30 ? 1 : 2;
-  const n = GF.data.rows.length;
+  const n = GF.nFilas(GF.data);
   return cols('text').filter(c => c.p.distinct >= 2 && (n <= 60 || c.p.distinct < n * 0.9))
     .sort((a, b) => (score(a.p.distinct) - score(b.p.distinct)) || (a.p.distinct - b.p.distinct));
 }
@@ -5125,7 +5652,9 @@ function autoDashboard() {
       ws.push(W('bar', { dim: dims[2].name, series: ser ? ser.name : undefined, stacked: !!ser, w: small ? 8 : 6, top: 12 }));
     } else ws[ws.length - 1].w = 12;
   }
-  ws.push({ id: GF.uid(), type: 'table', mode: 'detalle', title: 'Detalle de registros', w: 12, h: 'm' });
+  // El tablero automatico no lleva tabla de detalle: lo que Galgo muestra es
+  // informacion agrupada. Los datos crudos estan en \u00abVer datos\u00bb, en el panel,
+  // y quien quiera una tabla de registros puede agregarla a mano.
   if (d0) fs.push({ id: GF.uid('f'), col: d0.name, kind: defaultFilterKind(d0.ci) });
   dims.slice(0, 2).forEach(d => fs.push({ id: GF.uid('f'), col: d.name, kind: 'list' }));
   GF.packFlow(ws);
@@ -5928,15 +6457,15 @@ function exportDialog() {
     let cells = 0, rows = 0, ncols = 0;
     GF.tables().forEach(t => {
       const n = t.columns.filter(c => keep.has(GF.cidOf(t.id, c.name))).length;
-      cells += t.rows.length * n;
-      if (t.id === GF.model.mainId) { rows = t.rows.length; ncols = n; }
+      cells += GF.nFilas(t) * n;
+      if (t.id === GF.model.mainId) { rows = GF.nFilas(t); ncols = n; }
     });
     const est = 230 + Math.round(cells * 9 / 1024) + pagesKB + (upC.checked ? 1250 : 0);
     note.innerHTML = nf(0).format(rows) + ' filas \u00d7 ' + ncols + ' columnas' + (multi ? ' en la tabla principal' : '') + ' \u00b7 tama\u00f1o estimado ' + (est > 1024 ? nf(1).format(est / 1024) + ' MB' : est + ' KB') + (detailAll ? '<br>La tabla de detalle va a mostrar todas las columnas que incluyas.' : '');
     // Con las columnas tildadas, no con todas: destildar achica el informe de verdad,
     // asi que el aviso tiene que poder apagarse mientras la persona destilda.
     let filasMax = 0;
-    GF.tables().forEach(t => { if (t.rows.length > filasMax) filasMax = t.rows.length; });
+    GF.tables().forEach(t => { const q = GF.nFilas(t); if (q > filasMax) filasMax = q; });
     const av = GF.avisoInforme({ celdas: cells, filas: filasMax, columnas: ncols });
     avisoEl.innerHTML = av ? I.warn + '<div>' + esc(av) + '</div>' : '';
     avisoEl.style.display = av ? '' : 'none';
@@ -5960,7 +6489,7 @@ async function buildAndDownload(keep) {
   const prevMeta = GF.meta, prevCfg = GF.cfg;
   let html;
   try {
-    GF.meta = { generated: Date.now(), source: S.sourceName || D.name || '', rows: D.rows.length, updatable: !!GF.cfg.updatable };
+    GF.meta = { generated: Date.now(), source: S.sourceName || D.name || '', rows: GF.nFilas(D), updatable: !!GF.cfg.updatable };
     GF.cfg = JSON.parse(JSON.stringify(GF.cfg));
     GF.cfg.widgets.forEach(W => { if (W.cols && W.cols.length) W.cols = W.cols.filter(c => names.has(c)); });
     const json = GF.reportJSON(keep);
@@ -5968,7 +6497,7 @@ async function buildAndDownload(keep) {
     // Comprimir un informe grande puede llevar varios segundos: sin este aviso
     // parece que no pasara nada, que es justo lo que veniamos de arreglar.
     let celdas = 0;
-    GF.tables().forEach(t => { celdas += t.rows.length * t.columns.length; });
+    GF.tables().forEach(t => { celdas += GF.nFilas(t) * t.columns.length; });
     if (celdas > 200000) GF.toast('Generando el informe\u2026');
     html = await GF.reportHTML(json, GF.cfg.title, { xlsx: !!GF.cfg.updatable });
   } catch (e) {
@@ -5994,10 +6523,12 @@ async function buildAndDownload(keep) {
 /* ---------------- carga manual ---------------- */
 function openManual(prefill) {
   let H, Rw;
-  if (prefill && GF.data && GF.data.raw) {
+  if (prefill && GF.data && GF.hayCrudo(GF.data)) {
     const D = GF.data;
     H = D.columns.map(c => c.name);
-    Rw = D.raw.map(r => r.map(v => v == null ? '' : typeof v === 'object' ? GF.fmtDate(v.d) : typeof v === 'number' ? String(v).replace('.', ',') : String(v)));
+    const nP = GF.nCrudo(D), nCp = D.columns.length;
+    Rw = new Array(nP);
+    for (let k = 0; k < nP; k++) { const r = new Array(nCp); for (let i = 0; i < nCp; i++) { const v = GF.crudo(D, k, i); r[i] = v == null ? '' : typeof v === 'object' ? GF.fmtDate(v.d) : typeof v === 'number' ? String(v).replace('.', ',') : String(v); } Rw[k] = r; }
   } else {
     H = ['Categor\u00eda', 'Valor'];
     Rw = Array.from({ length: 6 }, () => ['', '']);
